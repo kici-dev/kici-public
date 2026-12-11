@@ -49,12 +49,17 @@ import { guardOutboundFrame } from './outbound-frame-guard.js';
 import { EventBuffer } from './event-buffer.js';
 import { RelayBufferRegistry, type RelayStartMeta } from '../webhook/relay-buffer.js';
 import type { AdmitResult } from '../webhook/ingest-admission.js';
+import type { GenericDeliveryGate } from '../webhook/generic-delivery-gate.js';
 import { wsUnsupportedMessageSentTotal, wsNackReceivedTotal } from '../metrics/prometheus.js';
 
 /** Outcome of the chunked relay path's `onVerifyInbound`; mirrors `webhook/verify-inbound.ts`. */
 export interface InboundVerifyOutcome {
   result: WebhookRelayResult;
   reason?: string;
+  /** Orchestrator-resolved event type; replaces the Platform's `event` when set. */
+  event?: string;
+  /** The generic source's gate inputs, handed on to `onWebhookRelay`. */
+  genericGate?: GenericDeliveryGate;
 }
 
 const logger = createLogger({ prefix: 'platform-client' });
@@ -189,7 +194,8 @@ export interface PlatformClientOptions {
   url: string;
   /** API key. */
   token: string;
-  onWebhookRelay: (relay: WebhookRelay) => Promise<void>;
+  /** Runs an accepted relay; `verified` is the `onVerifyInbound` outcome that accepted it. */
+  onWebhookRelay: (relay: WebhookRelay, verified: InboundVerifyOutcome) => Promise<void>;
   /** Registered after authentication. */
   providerSources?: ProviderSource[];
   /** Sent in source.register for peer correlation. */
@@ -365,7 +371,7 @@ export class PlatformClient {
   private intentionalDisconnect = false;
   private readonly url: string;
   private readonly token: string;
-  private readonly onWebhookRelay: (relay: WebhookRelay) => Promise<void>;
+  private readonly onWebhookRelay: PlatformClientOptions['onWebhookRelay'];
   private providerSources: ProviderSource[];
   /** `registerSourceAndAwait()` waiters by routing key, settled by ack, timeout or disconnect. */
   private readonly pendingSourceRegistrations = new Map<
@@ -667,7 +673,7 @@ export class PlatformClient {
       messageId,
       routingKey: meta.routingKey,
       deliveryId: meta.deliveryId,
-      event: meta.event,
+      event: outcome.event ?? meta.event,
       action: meta.action ?? null,
       payload,
       ...(meta.requestId && { requestId: meta.requestId }),
@@ -694,7 +700,7 @@ export class PlatformClient {
     }, ADMITTED_PIPELINE_LIFETIME_MS);
     lifetimeTimer.unref?.();
     Promise.resolve()
-      .then(() => this.onWebhookRelay(relay))
+      .then(() => this.onWebhookRelay(relay, outcome))
       .catch((err) => {
         logger.error('Error processing chunked webhook relay', {
           messageId,

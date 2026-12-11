@@ -72,7 +72,7 @@ Categories you may see:
 - **Build coordination failed** — the build job dispatch was rejected or the build coordinator timed out.
 - **Rejected by context protection rules** — a protection rule (review / wait timer / branch restriction) rejected the job.
 - **Dynamic / deferred-init evaluation failed** — a dynamic or deferred-init job dispatch failed, or the orchestrator could not build the job config of one dynamically generated job.
-- **No agent available to run this job** — no agent matching the job's `runs-on` labels was reachable.
+- **No agent available to run this job** — no agent matching the job's `runs-on` labels was reachable. A job whose init job found no init runner for its platform fails with this category too, and its message names the labels of the init job.
 - **Matrix expansion failed** — a job's dynamic matrix function threw or timed out while resolving its matrix values, so that job is marked failed before any of its steps run.
 - **Sandbox escape-hatch request not permitted** — the workflow requested a container-sandbox capability or host networking the org's allow-list does not permit.
 - **Approval gate misconfigured** — an approval gate carried an invalid timeout (it must be a positive integer number of seconds). The whole run fails before any job dispatches rather than letting the gate silently expire open. Fix the `approval.timeout` in the workflow (or the lock file) and re-run.
@@ -169,13 +169,20 @@ status. A missing run maps to one of these terminal statuses:
   (`loop_overload`, `codel_drop`, `queue_full`, `max_sojourn`). The orchestrator
   captures the delivery in its durable overflow queue and replays it once
   capacity recovers. So `shed` is a snapshot, not a terminal outcome: a
-  successful replay overwrites the row with the real result. A row that stays
+  successful replay overwrites the row with the real result. While the row is
+  `shed`, its event is the event name that the Platform relayed. The replay
+  replaces it with the event that the source resolves. A generic source's
+  idempotency window or `allowedEvents` filter can stop the replay. The replay
+  then also overwrites the row, as `duplicate` or `received`. A row that stays
   `shed` means the replay never converged.
-- `duplicate` — the dedup cache rejected a re-delivered event.
-- `received` — the delivery never reached trigger matching at all. Three things
+- `duplicate` — the dedup cache rejected a re-delivered event, or a replayed
+  delivery's idempotency key was inside its generic source's dedup window.
+- `received` — the delivery never reached trigger matching at all. These things
   produce it: the routing key resolved to no provider, the provider does not map
   that event type to a trigger (a GitHub `check_suite` is the common one, and is
   normal), or the payload carried no repository the source's provider could read.
+  A replayed delivery whose event is outside its generic source's `allowedEvents`
+  is also `received`, and the row's `error_message` names the event.
 - `failed` — the pipeline threw before it finished. The delivery was already
   acknowledged to the sender, so this row and the orchestrator's own log line
   are the only record of it. The row's `error_message` carries the cause. The
@@ -469,7 +476,7 @@ direct scan shows it. The orchestrator logs this shape:
 
 ```
 error  Source missing private key in secret store   routingKey=github:...
-warn   Failed to refresh GitHub source identity      error="... has no stored credentials ..."
+warn   Failed to refresh GitHub source identity      routingKey=github:... error="the source has no stored credentials ..."
 ```
 
 If you also see this in the Postgres logs, it is the tell:

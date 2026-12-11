@@ -1667,6 +1667,25 @@ describe('dispatchMatchedWorkflow — optional bundle (test-mode / local repo)',
     expect(arg.initFailure.message).toMatch(/build/); // names the offending job
   });
 
+  it("carries the lock job's gracePeriod to the agent", async () => {
+    const { ctx, dispatched } = makeSingleJobContext({
+      bundle: undefined,
+      fullRepo: true,
+      jobGracePeriod: 5,
+    });
+    await dispatchMatchedWorkflow(ctx);
+    // fails-when: the job config drops gracePeriod, so the agent never sees it
+    // and every graceful cancel waits the 30s default.
+    expect(dispatched[0].jobConfig.gracePeriod).toBe(5);
+  });
+
+  it('sends no gracePeriod for a job that sets none', async () => {
+    const { ctx, dispatched } = makeSingleJobContext({ bundle: undefined, fullRepo: true });
+    await dispatchMatchedWorkflow(ctx);
+    // breaks-if-wrong: an unset gracePeriod stays absent, so the agent default applies.
+    expect(dispatched[0].jobConfig).not.toHaveProperty('gracePeriod');
+  });
+
   it('emits no sandbox grant for a job with no request (default hardened posture)', async () => {
     const { ctx, dispatched } = makeSingleJobContext({
       bundle: undefined,

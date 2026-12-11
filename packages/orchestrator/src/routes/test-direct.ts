@@ -23,6 +23,7 @@ import type { z } from 'zod';
 import {
   AccessLogSource,
   OrchestratorMode,
+  TestTriggerStatus,
   type ActorPrincipal,
   testRelayTriggerRequestSchema,
   testRelayUploadsInitRequestSchema,
@@ -240,7 +241,7 @@ async function trigger(
     { type: 'test.relay.trigger', ...envelope(c), routingKey, ...write.body },
     handlerDeps(deps, orgId, routingKey),
   );
-  return c.json(payload, payload.status === 'rejected' ? 422 : 200);
+  return c.json(payload, payload.status === TestTriggerStatus.enum.rejected ? 422 : 200);
 }
 
 /** A cursor query value as a non-negative integer; anything else reads as 0. */

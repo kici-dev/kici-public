@@ -63,6 +63,34 @@ describe('debug-bundle --fleet', () => {
     );
   });
 
+  describe('a pick that names no node is refused before any collection', () => {
+    let exitSpy: ReturnType<typeof vi.spyOn>;
+    let errSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+        throw new Error(`exit ${code}`);
+      }) as never);
+      errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      exitSpy.mockRestore();
+      errSpy.mockRestore();
+    });
+
+    it.each([
+      ['a selector that matches nothing', 'no-such-node', /matches no node/],
+      ['a value with no selector in it', ' , ', /selected no nodes/],
+    ])('%s', async (_label, pick, message) => {
+      const client = makeClient();
+      await expect(
+        runDebugBundle(client, ['--fleet', '--pick', pick, '-o', path.join(tmpDir, 'x.zip')]),
+      ).rejects.toThrow('exit 1');
+      expect(String(errSpy.mock.calls[0]?.[0])).toMatch(message);
+      expect(client.downloadFleetBundle).not.toHaveBeenCalled();
+    });
+  });
+
   it('--fleet with no --pick collects everything (empty selectors)', async () => {
     const client = makeClient();
     const out = path.join(tmpDir, 'fleet-all.zip');

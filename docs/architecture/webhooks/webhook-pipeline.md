@@ -30,11 +30,12 @@ specific branching outside the bundles themselves.
 2. **Provider bundle resolution** — `providerRegistry.getByRoutingKey(info.routingKey)` maps the inbound routing key to the correct `ProviderBundle`.
 3. **Event normalization** — `bundle.normalizer.normalizeEvent(...)` turns the provider-native payload into a `SimulatedEvent` (push, pull_request, …).
 4. **Extract repo/ref/credentials** — `bundle.normalizer.extractRepoIdentifier`, `extractRef`, `extractCredentials`.
-5. **Lock-file fetch** — via the multi-provider fallback resolver (see below).
-6. **Trigger match** — `matchWorkflowsForEvent(lockFile.workflows, eventWithFiles)` against the resolved lock file. Workflows are indexed by the event type(s) their triggers subscribe to (built once per cached lock file), so only the candidates for the incoming event type are evaluated rather than every workflow. The matched set is identical to a full scan.
-7. **Dispatch** — `dispatcher.dispatch(...)` routes each matched job to an agent or queue.
-8. **Decision trace** — the orchestrator forwards the decision trace upstream to KiCI for dashboard visibility.
-9. **Metrics** — `webhooksProcessedTotal`, `triggerMatchDurationSeconds`, etc.
+5. **Trust resolution (pull requests only)** — `resolveTrustForPR(...)` resolves the trust tier from the git ref. A fork head ref resolves to `unknown`; every base-repo ref is trusted. The tier selects the lock-file source (trusted: head; fork: base) and the cache write scope.
+6. **Lock-file fetch** — via the multi-provider fallback resolver (see below).
+7. **Trigger match** — `matchWorkflowsForEvent(lockFile.workflows, eventWithFiles)` against the resolved lock file. Workflows are indexed by the event type(s) their triggers subscribe to (built once per cached lock file), so only the candidates for the incoming event type are evaluated rather than every workflow. The matched set is identical to a full scan.
+8. **Dispatch** — `dispatcher.dispatch(...)` routes each matched job to an agent or queue.
+9. **Decision trace** — the orchestrator forwards the decision trace upstream to KiCI for dashboard visibility.
+10. **Metrics** — `webhooksProcessedTotal`, `triggerMatchDurationSeconds`, etc.
 
 ## Multi-provider lock-file fallback
 

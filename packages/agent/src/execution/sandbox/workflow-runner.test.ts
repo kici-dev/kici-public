@@ -38,7 +38,9 @@ import {
   type CoerceState,
   buildConcurrencyGroupContext,
   buildLocalContext,
+  emitJobComplete,
 } from './workflow-runner.js';
+import { buildEvalNeedsContext } from '../eval-context.js';
 import { createTempScope } from '@kici-dev/core/tmp';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -1544,6 +1546,49 @@ describe('buildStepNeedsContext', () => {
     const arr = needs!.test as Array<{ name: string; status: string }>;
     expect(Array.isArray(arr)).toBe(true);
     expect(arr.map((e) => e.name)).toEqual(['test (a)']);
+  });
+});
+
+describe('job outputs round-trip into a result-aware generator', () => {
+  it('ctx.needs.<job>.result keys the outputs by step name', async () => {
+    const outputsMap = new Map<string, Record<string, unknown>>();
+    const loop = await executeStepLoop({
+      steps: [makeStep('emit-targets', vi.fn().mockResolvedValue({ targets: ['x', 'y'] }))],
+      createStepContext: () => stubCtx(),
+      sendIpc: () => {},
+      defaultTimeoutMs: 30_000,
+      outputsMap,
+      event: {},
+      env: {},
+    });
+    const { messages, send } = collectIpc();
+    emitJobComplete({
+      finalStatus: 'success',
+      loopResult: loop,
+      outputsMap,
+      secretOutputs: new Map(),
+      jobTimedOut: false,
+      driftDroppedJobs: [],
+      send,
+    });
+    const complete = messages.find((m) => m.type === 'job.complete') as
+      { outputs?: Record<string, Record<string, unknown>> } | undefined;
+    expect(complete?.outputs).toBeDefined();
+
+    // The orchestrator stores the job.complete outputs verbatim and snapshots
+    // them per upstream job for the generator.
+    const needs = buildEvalNeedsContext({
+      resultAware: true,
+      declaredNeeds: ['discover'],
+      upstreamSnapshot: { jobs: { discover: complete!.outputs! }, groups: {} },
+    });
+    const entry = needs!.discover as {
+      result: Record<string, { targets?: string[] } | undefined>;
+    };
+    expect(entry.result['emit-targets']?.targets).toEqual(['x', 'y']);
+    // fails-when: the outputs reach the generator flattened, so the field sits
+    // on `result` itself.
+    expect(entry.result.targets).toBeUndefined();
   });
 });
 

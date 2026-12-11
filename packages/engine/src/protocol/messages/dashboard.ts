@@ -735,6 +735,13 @@ export const runRerunRequestSchema = z.object({
   routingKey: z.string(),
 });
 
+/**
+ * Rerun route `error` codes (HTTP 410): the orchestrator (`runArchivedNotRerunnable`, also sent as
+ * `errorCode`) or the Platform (`replayFailed`, cold-store chunk) could not replay the archived run.
+ */
+export const RerunErrorCode = z.enum(['runArchivedNotRerunnable', 'replayFailed']);
+export type RerunErrorCode = z.infer<typeof RerunErrorCode>;
+
 /** Response to a re-run request. */
 const runRerunResponseSchema = z.object({
   type: z.literal('run.rerun.response'),
@@ -752,8 +759,8 @@ const runRerunResponseSchema = z.object({
   alreadyAccepted: z.boolean().optional(),
   error: z.string().optional(),
   /**
-   * Machine-readable error code for a specific failure shape (e.g.
-   * `runArchivedNotRerunnable` → HTTP 410); `error` stays the human message.
+   * A `RerunErrorCode` (HTTP 410), or the `code` of any error an orchestrator throws, hence a
+   * string, not the enum. `error` stays the human message.
    */
   errorCode: z.string().optional(),
 });
@@ -2495,6 +2502,9 @@ export const testRelayTriggeredRunSchema = z.object({
 });
 export type TestRelayTriggeredRun = z.infer<typeof testRelayTriggeredRunSchema>;
 
+export const TestTriggerStatus = z.enum(['accepted', 'rejected']);
+export type TestTriggerStatus = z.infer<typeof TestTriggerStatus>;
+
 /** Response acknowledging a triggered run. */
 export const testRelayTriggerResponseSchema = z.object({
   type: z.literal('test.relay.trigger.response'),
@@ -2512,7 +2522,7 @@ export const testRelayTriggerResponseSchema = z.object({
    * orchestrator that predates it; read `runId` then.
    */
   runs: z.array(testRelayTriggeredRunSchema).optional(),
-  status: z.enum(['accepted', 'rejected']).optional(),
+  status: TestTriggerStatus.optional(),
   reason: z.string().optional(),
   jobIds: z.array(z.string()).optional(),
   /** User-visible warnings on acceptance (e.g. skipped non-test bound contexts). */

@@ -427,7 +427,7 @@ const releaseJobs: DynamicJobFn = async () => [
   - `needs` is optional. Without it the generator is dispatched at webhook time, like the function form. That form is how a generator declares `gitCredentials`, which every job it produces inherits — see [Git credentials](../patterns/git-credentials.md#generated-jobs).
 
 ```typescript
-import { workflow, job, step, dynamicJob, dynamicGroup, z } from '@kici-dev/sdk';
+import { workflow, job, step, dynamicJob, z, type SingleNeedEntry } from '@kici-dev/sdk';
 
 // Upstream job A discovers a list of targets at runtime.
 const discover = job('discover', {
@@ -444,8 +444,9 @@ const discover = job('discover', {
 const reports = dynamicJob('reports', {
   needs: ['discover'],
   generate: async ({ ctx }) => {
-    const targets = ctx.needs.discover.result.targets; // OutputProxy over discover's outputs
-    return targets.map((target) =>
+    // `result` keys discover's outputs by step name: `emit` is its step.
+    const { result } = ctx.needs!.discover as SingleNeedEntry<{ emit: { targets: string[] } }>;
+    return result.emit.targets.map((target) =>
       job(`report-${target}`, {
         runsOn: 'linux',
         run: async ({ log }) => log.info(`reporting on ${target}`),
@@ -459,10 +460,12 @@ export default workflow('discovery-fan-out', { jobs: [discover, reports] });
 
 `ctx.needs` shape:
 
-| Need form                                           | `ctx.needs[...]` value                                                                                                                                                                                        |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'jobName'` / `{ name, when }`                      | `{ result, status }` — `result` is an `OutputProxy` (`ctx.needs.<job>.result.<step>.<field>`; single-step `run` jobs flatten to `ctx.needs.<job>.result.<field>`); `status` is the upstream's terminal status |
-| `dynamicGroup('g')` / `dynamicGroup('g', { when })` | ordered array of `{ name, result, status }`, one per group member                                                                                                                                             |
+| Need form                                           | `ctx.needs[...]` value                                                                                                                                                                                                               |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `'jobName'` / `{ name, when }`                      | `{ result, status }` — `result` is an `OutputProxy` (`ctx.needs.<job>.result.<step>.<field>`; a `run` shorthand job's only step is `step-1`: `ctx.needs.<job>.result['step-1'].<field>`); `status` is the upstream's terminal status |
+| `dynamicGroup('g')` / `dynamicGroup('g', { when })` | ordered array of `{ name, result, status }`, one per group member                                                                                                                                                                    |
+
+The generator context types each `ctx.needs` value as the `NeedEntry` union. To read a single-job need with types, cast it to `SingleNeedEntry<T>`, where `T` is the output shape of the upstream job.
 
 `ctx.needs` is deterministic — a snapshot of upstream outputs frozen at first eval and replayed unchanged on re-eval, like `ctx.event`. Use result-aware generation for same-run fan-out from a prior job's result; use [`jobComplete()`](./triggers.md) for cross-workflow reactions to a job finishing. See the architecture deep-dive in [dynamic jobs](../../architecture/execution/dynamic-jobs.md#result-aware-generation).
 

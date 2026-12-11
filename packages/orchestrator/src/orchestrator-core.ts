@@ -245,6 +245,7 @@ import { LogWriter } from './reporting/log-writer.js';
 import { createLogChunkSink, type NormalizedLogChunk } from './reporting/log-chunk-sink.js';
 import { normalizePeerLogChunk } from './reporting/peer-log-normalize.js';
 import { StaleRunDetector } from './stale-detector/stale-run-detector.js';
+import { createStrandedHeldJobSweep, endHeldJob } from './approvals/end-held-job.js';
 import { PendingPrecursorDbWatcher } from './cache/pending-precursor-db-watcher.js';
 import { WorkflowDeadlineDetector } from './stale-detector/workflow-deadline-detector.js';
 import { GateDeadlineDetector } from './stale-detector/gate-deadline-detector.js';
@@ -267,6 +268,7 @@ import { buildDeferredIndexes } from './db/deferred-index-build.js';
 import { SourceStore, SourceManager } from './sources/index.js';
 import { GithubAppNameRefresher } from './github-app-name-refresher/github-app-name-refresher.js';
 import { fetchGithubAppIdentity, listGithubAppInstallations } from './providers/github/manifest.js';
+import { createSignedAppOctokit } from './providers/github/auth.js';
 import { loadProvenanceContext } from './provenance/dispatch-context.js';
 import {
   resolveMasterKeys,
@@ -2914,8 +2916,8 @@ export async function bootstrapOrchestrator(
    *
    * One function rather than a body inlined in `onExecutionComplete`, because
    * that callback covers only the runs whose jobs actually ran. The tracker
-   * calls this from its other two terminalization arms (`failRun`,
-   * `cancelHeldRun`) as `onRunTerminalCleanup`, which is where an
+   * calls this from its other terminalization arms (`failRun`,
+   * `cancelHeldRun` and the rest) as `onRunTerminalCleanup`, which is where an
    * expired-approval sweep and a rejected install gate land — the runs whose
    * jobs were gated rather than dispatched, and so the ones actually holding a
    * pending job context.
@@ -2953,23 +2955,14 @@ export async function bootstrapOrchestrator(
       config.clusterInstanceHeartbeatMs,
     ),
     onRunTerminalCleanup: runTerminalCleanup,
+    // Log chunks and the job status arrive in order on the agent WS, and each
+    // chunk registers its pending append before the status is handled, so the
+    // drain (await pending, then finalize) captures every chunk.
+    sealRunLogs: (runId) => logWriter.drain(runId),
+    sealJobLogs: (runId, jobId, jobName) => logWriter.drainJob(runId, jobId, jobName),
     onExecutionComplete: (runId, status, context, description) => {
       const doWork = () => {
         logger.info('Execution completed', { runId, status });
-
-        // Seal any buffered step-log tail segments for this run so the durable
-        // S3 record is complete for the dashboard / rerun / follow reads. This
-        // fires for EVERY terminal run (not just test runs). Ordering is safe:
-        // log chunks and the completion signal arrive in-order on the agent WS,
-        // and appendChunk registers its pending promise synchronously before
-        // this callback runs, so drain (await-pending -> finalize) captures
-        // every chunk.
-        logWriter.drain(runId).catch((err) => {
-          logger.warn('Failed to drain log writer on run completion', {
-            runId,
-            error: toErrorMessage(err),
-          });
-        });
 
         // Drop the un-dispatched pending job contexts and any still-open eval
         // gates this run leaves behind. Shared with `onRunTerminalCleanup` below
@@ -3315,7 +3308,7 @@ export async function bootstrapOrchestrator(
               { db, executionTracker, checkRunReporter, canRouteLabels, pendingGlobalEvals },
               job,
             );
-            await executionTracker.completeRunIfAllJobsTerminal(job.runId);
+            await executionTracker.completeRunUnlessRegistering(job.runId);
           },
           onFastFailed: () => unroutableFastFailedTotal.add(1),
         }),
@@ -4959,12 +4952,15 @@ export async function bootstrapOrchestrator(
     // waiting agent). Both are supplied by the platform/hybrid mode hook.
     heldRunStore: modeResult.appDepsExtras?.heldRunStore,
     stepApprovalBridge: modeResult.appDepsExtras?.stepApprovalBridge,
-    // Job/workflow approval-hold expiry fails the run (terminal `failed`), not
-    // cancels it: a lapsed reviewer hold is a failure outcome, distinct from a
-    // user-initiated cancel. The gated job was held (never dispatched), so
-    // failRun's cascade over execution_runs / execution_jobs / dispatch_queue is
-    // sufficient — there are no agents to notify or orphans to reap.
+    // Approval-hold expiry fails (terminal `failed`), not cancels: a lapsed
+    // reviewer hold is a failure outcome, distinct from a user-initiated cancel.
+    // A workflow-scoped hold's run has no dispatched job, so failRun's cascade
+    // over execution_runs / execution_jobs / dispatch_queue is sufficient.
     failRun: (runId, reason) => executionTracker.failRun(runId, reason).then(() => undefined),
+    // A job-scoped hold's run can have running siblings, so only the gated job
+    // fails, and the run finalizes through the tracker when its last job ends.
+    endHeldJob: (hold, reason) => endHeldJob({ db, executionTracker }, hold, reason),
+    endStrandedHeldJobs: createStrandedHeldJobSweep({ db, executionTracker }),
     // Resume a workflow whose install-gate wait-timer hold elapsed (workflow
     // scope). Supplied by the platform/hybrid mode hook alongside heldRunStore.
     onWorkflowRelease: modeResult.appDepsExtras?.onWorkflowRelease,
@@ -5018,8 +5014,11 @@ export async function bootstrapOrchestrator(
   if (sourceStore) {
     githubAppNameRefresher = new GithubAppNameRefresher({
       sourceStore,
-      fetchIdentity: (creds) => fetchGithubAppIdentity(creds),
-      fetchInstallations: (creds) => listGithubAppInstallations(creds),
+      github: {
+        createClient: createSignedAppOctokit,
+        fetchIdentity: fetchGithubAppIdentity,
+        fetchInstallations: listGithubAppInstallations,
+      },
       scanIntervalMs: config.githubAppNameRefreshIntervalMs,
     });
     await githubAppNameRefresher.start();

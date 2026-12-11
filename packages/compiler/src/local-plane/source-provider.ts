@@ -197,10 +197,25 @@ async function clearDestination(tmpDir: string, file: string): Promise<string> {
   return dest;
 }
 
-/** Preserves the mode; symlinks stay links, as in the remote tarball. */
+/** A source removed since the selection is absent; its cleared clone copy stays absent too. */
 async function copyOverlayFile(repoRoot: string, tmpDir: string, file: string): Promise<void> {
   const src = path.join(repoRoot, file);
   const dest = await clearDestination(tmpDir, file);
+  try {
+    await copySource(src, dest);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
+    // An ENOENT on the clone's side is a real failure, not a vanished source.
+    const stillThere = await fs.lstat(src).then(
+      () => true,
+      () => false,
+    );
+    if (stillThere) throw err;
+  }
+}
+
+/** Preserves the mode; symlinks stay links, as in the remote tarball. */
+async function copySource(src: string, dest: string): Promise<void> {
   const srcStat = await fs.lstat(src);
   if (srcStat.isSymbolicLink()) {
     await fs.symlink(await fs.readlink(src), dest);

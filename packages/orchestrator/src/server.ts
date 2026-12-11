@@ -22,6 +22,7 @@ import {
   OrchRole,
   PLATFORM_CONNECTED_MODES,
   RELAY_INGRESS_MODES,
+  StepApprovalOutcome,
   type ActorPrincipal,
   type ExecutionJobStatus,
 } from '@kici-dev/engine';
@@ -96,6 +97,7 @@ const { HeldRunStore } = await import('./contexts/held-runs.js');
 const { TrustPolicyStore } = await import('./security/trust-policy-store.js');
 const { TrustDirectoryStore } = await import('./security/trust-directory-store.js');
 const { StepApprovalBridge } = await import('./approvals/step-approval-bridge.js');
+const { endHeldJob } = await import('./approvals/end-held-job.js');
 const { GlobalWorkflowPolicy } = await import('./security/global-workflow-policy.js');
 const { bootstrapOrchestrator } = await import('./orchestrator-core.js');
 const { getClusterName } = await import('./config/cluster-name.js');
@@ -144,8 +146,12 @@ import {
 import { startVerifiedIssuerPoller } from './cluster/verified-issuer-poller.js';
 import { verifyInboundWebhook } from './webhook/verify-inbound.js';
 import { deliveryFromRelay } from './webhook/ingest-overflow-types.js';
-import { recordShedBreadcrumb } from './webhook/shed-breadcrumb.js';
+import { recordShedBreadcrumb, recordShedReplayStopped } from './webhook/shed-breadcrumb.js';
 import { buildRelayReinject } from './webhook/relay-reinject.js';
+import {
+  processGatedRelayDelivery,
+  processGatedReplayDelivery,
+} from './webhook/generic-delivery-gate.js';
 import {
   WebhookUrlNote,
   type WebhookUrlResolution,
@@ -738,11 +744,19 @@ export async function runServer(
                   },
                 );
               },
+              // The stale detector's expiry path, so a reject and an expiry end a
+              // held job the same way.
+              rejectJob: (hold, failureReason) =>
+                endHeldJob(
+                  { db: sub.db, executionTracker: sub.executionTracker },
+                  hold,
+                  failureReason,
+                ),
               resumeStep: async (signal) => {
-                stepApprovalBridge.resolve(signal.holdId, 'approved');
+                stepApprovalBridge.resolve(signal.holdId, StepApprovalOutcome.enum.approved);
               },
               rejectStep: (heldRunId, reason) => {
-                stepApprovalBridge.resolve(heldRunId, 'rejected', reason);
+                stepApprovalBridge.resolve(heldRunId, StepApprovalOutcome.enum.rejected, reason);
               },
               // Install-gate and trust-policy holds both land here, so the reject
               // reason comes from the rejecter; a fixed string would mislabel one
@@ -1617,7 +1631,7 @@ export async function runServer(
                 },
               );
             },
-            onWebhookRelay: async (relay) => {
+            onWebhookRelay: async (relay, verified) => {
               if (!relayEnabled) return observedRelayReject(logger, relay);
               const payload = relay.payload as Record<string, unknown>;
               const routingKey = relay.routingKey;
@@ -1649,10 +1663,13 @@ export async function runServer(
               // one could only guess `__default__` for the org — a different key
               // from the resolved org the pipeline writes under, and a row the
               // org-scoped dashboard view cannot see.
-              await processWebhook(info, {
-                ...buildProcessingDeps(),
-                eventLogSource: 'relay',
-              });
+              await processGatedRelayDelivery(
+                sub.genericSourceManager,
+                verified.genericGate,
+                info,
+                (gated) =>
+                  processWebhook(gated, { ...buildProcessingDeps(), eventLogSource: 'relay' }),
+              );
             },
           });
 
@@ -1683,8 +1700,26 @@ export async function runServer(
                   const bundle = sub.providerRegistry.getByRoutingKey(routingKey);
                   return bundle?.normalizer.provider ?? routingKey.split(':')[0]!;
                 },
-                process: (info) =>
-                  processWebhook(info, { ...buildProcessingDeps(), eventLogSource: 'relay' }),
+                process: (info, verified) =>
+                  processGatedReplayDelivery(
+                    {
+                      manager: sub.genericSourceManager,
+                      recordStopped: (stopped, verdict, reason) =>
+                        recordShedReplayStopped(
+                          {
+                            eventLog: sub.eventLogWriter,
+                            resolveOrgId: (routingKey) => resolveOrgId(sub.db, routingKey),
+                          },
+                          stopped,
+                          verdict,
+                          reason,
+                        ),
+                    },
+                    verified.genericGate,
+                    info,
+                    (gated) =>
+                      processWebhook(gated, { ...buildProcessingDeps(), eventLogSource: 'relay' }),
+                  ),
               }),
             );
           }

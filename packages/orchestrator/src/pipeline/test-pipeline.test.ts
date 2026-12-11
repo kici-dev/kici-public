@@ -18,7 +18,7 @@ import {
   type TestTriggerInput,
 } from './test-pipeline.js';
 import type { ProcessingDeps } from './processor.js';
-import { changedFilesStatusSchema, type ActorPrincipal } from '@kici-dev/engine';
+import { TestTriggerStatus, changedFilesStatusSchema, type ActorPrincipal } from '@kici-dev/engine';
 import { lockFileFixture, staticJob } from '../__test-helpers__/lock-fixtures.js';
 
 describe('repoIdentityFromInlineInput', () => {
@@ -151,6 +151,14 @@ function createMockInput(overrides: Partial<TestTriggerInput> = {}): TestTrigger
   };
 }
 
+function expectRejected(
+  result: Awaited<ReturnType<typeof processTestTrigger>>,
+  ...reasonParts: string[]
+): void {
+  expect(result.status).toBe(TestTriggerStatus.enum.rejected);
+  for (const part of reasonParts) expect(result.reason).toContain(part);
+}
+
 describe('processTestTrigger', () => {
   let deps: ProcessingDeps;
 
@@ -195,7 +203,7 @@ describe('processTestTrigger', () => {
 
     const result = await processTestTrigger(input, deps);
 
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     expect(result.runId).toBeDefined();
     expect(result.jobIds.length).toBeGreaterThan(0);
 
@@ -230,7 +238,7 @@ describe('processTestTrigger', () => {
     const result = await processTestTrigger(input, deps);
 
     // Both workflows have push triggers matching 'main'
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     expect(result.jobIds.length).toBeGreaterThan(0);
     expect(result.runs?.map((r) => r.workflowName)).toEqual(['ci', 'deploy']);
   });
@@ -253,7 +261,7 @@ describe('processTestTrigger', () => {
 
     const result = await processTestTrigger(createMockInput({ acceptsMultipleRuns: true }), deps);
 
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     const runs = result.runs ?? [];
     // fails-when: the matched workflows share the one run id minted before matching
     expect(runs.map((r) => r.workflowName)).toEqual(['ci', 'deploy']);
@@ -274,9 +282,7 @@ describe('processTestTrigger', () => {
     const result = await processTestTrigger(createMockInput(), deps);
 
     // fails-when: both workflows' `test-job` land in one run, keyed by the same name
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toContain('share job names (test-job)');
-    expect(result.reason).toContain('--workflow');
+    expectRejected(result, 'share job names (test-job)', '--workflow');
     expect(deps.dispatcher.dispatch).not.toHaveBeenCalled();
   });
 
@@ -290,8 +296,7 @@ describe('processTestTrigger', () => {
     const result = await processTestTrigger(createMockInput(), deps);
 
     // fails-when: unknowable dynamic job names are treated as collision-free
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toContain('dynamic jobs');
+    expectRejected(result, 'dynamic jobs');
   });
 
   it('runs a single matched workflow as one run whether or not the caller follows several', async () => {
@@ -300,7 +305,7 @@ describe('processTestTrigger', () => {
     );
     const result = await processTestTrigger(createMockInput(), deps);
     // breaks-if-wrong: an older CLI's single-workflow fixture keeps running
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     expect(result.runs?.map((r) => [r.runId, r.workflowName])).toEqual([[result.runId, 'ci']]);
   });
 
@@ -335,7 +340,7 @@ describe('processTestTrigger', () => {
     } as any;
 
     const result = await processTestTrigger(createMockInput(), deps);
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     // A shared run names no single workflow, so it carries no `runs`.
     expect(result.runs).toBeUndefined();
 
@@ -403,7 +408,7 @@ describe('processTestTrigger', () => {
     const dispatchSpy = deps.dispatcher.dispatch as any;
     const result = await processTestTrigger(createMockInput(), deps);
 
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     // Only the root `build` reaches the dispatcher; the needs scheduler gates
     // `deploy` until `build` completes, as on the webhook path.
     const dispatchedNames = dispatchSpy.mock.calls.map((c: any[]) => c[0].jobName);
@@ -452,7 +457,7 @@ describe('processTestTrigger', () => {
     const dispatchSpy = deps.dispatcher.dispatch as any;
     const result = await processTestTrigger(createMockInput(), deps);
 
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     const dispatchedNames = dispatchSpy.mock.calls.map((c: any[]) => c[0].jobName).sort();
     // One pinned execution per host, as in the webhook runsOnAll fan-out.
     expect(dispatchedNames).toEqual(['fan (h1)', 'fan (h2)']);
@@ -508,7 +513,7 @@ describe('processTestTrigger', () => {
       deps,
     );
 
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     // Only the role:web host produces a pinned execution; role:db is narrowed out.
     const dispatchedNames = dispatchSpy.mock.calls.map((c: any[]) => c[0].jobName).sort();
     expect(dispatchedNames).toEqual(['fan (web-01)']);
@@ -533,7 +538,7 @@ describe('processTestTrigger', () => {
     const dispatchSpy = deps.dispatcher.dispatch as any;
     const result = await processTestTrigger(createMockInput(), deps);
 
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     const jobConfig = dispatchSpy.mock.calls[0][0].jobConfig;
     expect(jobConfig.isTestRun).toBe(true);
     expect(jobConfig.fixtureId).toBe('push-main');
@@ -601,7 +606,7 @@ describe('processTestTrigger', () => {
         deps,
       );
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       const jobConfig = dispatchSpy.mock.calls[0][0].jobConfig;
       // skipCveScan coerced from 'true', mode defaulted to 'full'.
       expect(jobConfig.dispatchInputs).toEqual({ skipCveScan: true, mode: 'full' });
@@ -615,7 +620,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(dispatchEventInput(), deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       const jobConfig = dispatchSpy.mock.calls[0][0].jobConfig;
       expect(jobConfig.dispatchInputs).toEqual({ skipCveScan: false, mode: 'full' });
     });
@@ -631,7 +636,7 @@ describe('processTestTrigger', () => {
         deps,
       );
 
-      expect(result.status).toBe('rejected');
+      expect(result.status).toBe(TestTriggerStatus.enum.rejected);
       expect(result.reason).toMatch(/mode/);
       expect(dispatchSpy).not.toHaveBeenCalled();
     });
@@ -647,7 +652,7 @@ describe('processTestTrigger', () => {
         deps,
       );
 
-      expect(result.status).toBe('rejected');
+      expect(result.status).toBe(TestTriggerStatus.enum.rejected);
       expect(result.reason).toMatch(/nope/);
       expect(dispatchSpy).not.toHaveBeenCalled();
     });
@@ -668,7 +673,7 @@ describe('processTestTrigger', () => {
 
     const result = await processTestTrigger(createMockInput(), procDeps);
 
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     expect(procDeps.hostRosterStore).toBeDefined();
     expect(procDeps.maxFanoutHosts).toBe(1024);
   });
@@ -690,7 +695,7 @@ describe('processTestTrigger', () => {
     const result = await processTestTrigger(input, deps);
 
     // Even though the event doesn't match triggers, direct mode should work
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     expect(result.jobIds.length).toBeGreaterThan(0);
   });
 
@@ -704,9 +709,7 @@ describe('processTestTrigger', () => {
 
     const result = await processTestTrigger(input, deps);
 
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toContain('nonexistent-workflow');
-    expect(result.reason).toContain('not found');
+    expectRejected(result, 'nonexistent-workflow', 'not found');
     // fails-when: the rejection stops naming the workflows the lock does have.
     expect(result.reason).toContain('Available workflows: ci');
     expect(result.jobIds).toEqual([]);
@@ -726,8 +729,7 @@ describe('processTestTrigger', () => {
 
     const result = await processTestTrigger(input, deps);
 
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toContain('No matching workflows');
+    expectRejected(result, 'No matching workflows');
     expect(result.jobIds).toEqual([]);
   });
 
@@ -745,12 +747,16 @@ describe('processTestTrigger', () => {
     expect(dispatchArg.deliveryId).toMatch(/^test:/);
   });
 
-  it('uploadId is passed through to job config', async () => {
+  it('hands the resolved overlay to the job config', async () => {
     const lockFile = createMockLockFile([createMockWorkflow('ci')]);
     (deps.lockFileCache.get as any).mockResolvedValue(lockFile);
 
     const input = createMockInput({
-      uploadId: 'upload-abc-123',
+      resolvedOverlay: {
+        tarballUrl: 'https://dl.example/overlay.enc',
+        cliPublicKey: 'cli-pub-b64',
+        orchestratorPrivateKey: 'orch-priv-b64',
+      },
     });
 
     const dispatchSpy = deps.dispatcher.dispatch as any;
@@ -759,9 +765,14 @@ describe('processTestTrigger', () => {
 
     expect(dispatchSpy).toHaveBeenCalled();
     const jobConfig = dispatchSpy.mock.calls[0][0].jobConfig;
-    expect(jobConfig.tarballUploadId).toBe('upload-abc-123');
-    expect(jobConfig.isTestRun).toBe(true);
-    expect(jobConfig.fixtureId).toBe('push-main');
+    // fails-when: the overlay is dropped, so the agent runs without the working tree
+    expect(jobConfig).toMatchObject({
+      tarballUrl: 'https://dl.example/overlay.enc',
+      cliPublicKey: 'cli-pub-b64',
+      orchestratorPrivateKey: 'orch-priv-b64',
+      isTestRun: true,
+      fixtureId: 'push-main',
+    });
   });
 
   it('rejects when no lock file found', async () => {
@@ -770,8 +781,7 @@ describe('processTestTrigger', () => {
     const input = createMockInput();
     const result = await processTestTrigger(input, deps);
 
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toContain('No lock file');
+    expectRejected(result, 'No lock file');
   });
 
   it('rejects when no provider found for routing key', async () => {
@@ -780,8 +790,7 @@ describe('processTestTrigger', () => {
     const input = createMockInput();
     const result = await processTestTrigger(input, deps);
 
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toContain('No provider found');
+    expectRejected(result, 'No provider found');
   });
 
   it('returns unique runId', async () => {
@@ -850,8 +859,7 @@ describe('processTestTrigger', () => {
     const input = createMockInput();
     const result = await processTestTrigger(input, deps);
 
-    expect(result.status).toBe('rejected');
-    expect(result.reason).toContain('No provider found');
+    expectRejected(result, 'No provider found');
   });
 
   describe('inline lock file (fullRepo mode)', () => {
@@ -865,7 +873,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       expect(result.jobIds.length).toBeGreaterThan(0);
       // Provider registry should NOT be called for inline lock file path
       expect(deps.providerRegistry.getByRoutingKey).not.toHaveBeenCalled();
@@ -880,7 +888,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('rejected');
+      expect(result.status).toBe(TestTriggerStatus.enum.rejected);
       expect(result.reason).toBe('Invalid inline lock file JSON');
     });
 
@@ -1013,7 +1021,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       const jobConfig = dispatch.mock.calls[0]?.[0]?.jobConfig;
       // The env is skipped on a test run: its vars do not flow, though the
       // declared name is still recorded as the run context.
@@ -1053,7 +1061,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       expect(result.jobIds.length).toBeGreaterThan(0);
       expect(dispatch.mock.calls[0]?.[0]?.jobConfig.context).toBe('staging');
       // A test-allowed env participates normally — no skip, no warning.
@@ -1085,7 +1093,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       const jobConfig = dispatch.mock.calls[0]?.[0]?.jobConfig;
       // Skipped on the test run: no env vars flow; declared name still recorded.
       expect(jobConfig.context).toBe('production');
@@ -1158,7 +1166,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       // The non-test env is skipped and warned; the test-allowed env still runs.
       expect(result.warnings ?? []).toEqual(
         expect.arrayContaining([expect.stringContaining('production')]),
@@ -1195,7 +1203,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       expect(result.warnings ?? []).toEqual(
         expect.arrayContaining([expect.stringContaining('ghost-env')]),
       );
@@ -1209,7 +1217,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     });
   });
 
@@ -1325,7 +1333,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       expect(getJobConfig().namespacedSecrets.db.KICI_DATABASE_URL).toBe('test://db');
     });
 
@@ -1358,7 +1366,7 @@ describe('processTestTrigger', () => {
       );
 
       // fails-when: the fixture gate or the resolution looks the context up by exact name
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       expect(getJobConfig().namespacedSecrets.db.KICI_DATABASE_URL).toBe('preview://db');
       expect(resolveForContext).toHaveBeenCalledWith(TEST_ORG, {
         id: 'env-preview-glob',
@@ -1409,7 +1417,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       expect(getJobConfig().secrets.KICI_DATABASE_URL).toBe('local');
     });
 
@@ -1429,9 +1437,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('rejected');
-      expect(result.reason).toContain('db');
-      expect(result.reason).toContain('production');
+      expectRejected(result, 'db', 'production');
     });
   });
 
@@ -1535,7 +1541,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       // Asserting the chained root-job update reached `.execute()` keeps the
       // mock honest (see `makeUpdateTableMock`).
       expect(executed.some((payload) => payload.needs_satisfied === true)).toBe(true);
@@ -1589,7 +1595,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       // No context gate query happened for the impure job.
       expect(envQueries).toEqual([]);
       // resolveForContext was never called with a context for this job.
@@ -1714,7 +1720,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       const jobConfig = getJobConfig();
       expect(jobConfig.event).toEqual({
         type: 'push',
@@ -1756,7 +1762,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       expect(getJobConfig().jobEnv).toBeUndefined();
     });
 
@@ -1776,7 +1782,7 @@ describe('processTestTrigger', () => {
 
       const result = await processTestTrigger(input, deps);
 
-      expect(result.status).toBe('accepted');
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
       const jobConfig = getJobConfig();
       expect(jobConfig.contextVars).toBeUndefined();
       expect(jobConfig.event).toEqual({
@@ -1846,7 +1852,7 @@ describe('processTestTrigger records the triggering actor', () => {
     deps.db = db as any;
 
     const result = await processTestTrigger(createMockInput({ actor }), deps);
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     expect(executionTracker.onExecutionStarted).toHaveBeenCalled();
     return executionTracker.onExecutionStarted.mock.calls[0];
   }
@@ -1898,7 +1904,7 @@ describe('processTestTrigger records the commit the run acted on', () => {
     };
     deps.executionTracker = executionTracker as any;
     const result = await processTestTrigger(createMockInput(input), deps);
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     return executionTracker.onExecutionStarted.mock.calls[0];
   }
 
@@ -1951,7 +1957,7 @@ describe('processTestTrigger carries a CLI-sent changed-files list', () => {
       createMockLockFile([createMockWorkflow('ci')]),
     );
     const result = await processTestTrigger(createMockInput({ event }), deps);
-    expect(result.status).toBe('accepted');
+    expect(result.status).toBe(TestTriggerStatus.enum.accepted);
     const dispatch = deps.dispatcher.dispatch as ReturnType<typeof vi.fn>;
     return dispatch.mock.calls[0]?.[0]?.jobConfig?.event;
   }

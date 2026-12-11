@@ -58,7 +58,7 @@ The one failure class this pattern cannot catch is a **dead orchestrator**: a wo
 A result-aware [`dynamicJob(group, { needs, generate })`](../sdk/rules-matrix-dynamic.md#dynamicjob--result-aware-generation) is deferred until its declared upstreams complete, then runs with their frozen outputs as `ctx.needs` — so a discovery job can emit a list at runtime and the generator fans out one follow-up job per item, all in the same run:
 
 ```typescript
-import { workflow, job, step, push, dynamicJob, z } from '@kici-dev/sdk';
+import { workflow, job, step, push, dynamicJob, z, type SingleNeedEntry } from '@kici-dev/sdk';
 
 const discover = job('discover', {
   runsOn: 'linux',
@@ -75,15 +75,20 @@ const discover = job('discover', {
 
 const deployEach = dynamicJob('deploys', {
   needs: ['discover'],
-  generate: async ({ ctx }) =>
-    ctx.needs.discover.result.services.map((svc) =>
+  generate: async ({ ctx }) => {
+    // `result` keys discover's outputs by step name.
+    const { result } = ctx.needs!.discover as SingleNeedEntry<{
+      'list-services': { services: string[] };
+    }>;
+    return result['list-services'].services.map((svc) =>
       job(`deploy-${svc}`, {
         runsOn: 'linux',
         run: async ({ $ }) => {
           await $`./scripts/deploy.sh ${svc}`;
         },
       }),
-    ),
+    );
+  },
 });
 
 export default workflow('deploy-discovered-services', { on: push(), jobs: [discover, deployEach] });

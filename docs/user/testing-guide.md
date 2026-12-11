@@ -241,7 +241,7 @@ This maps the `db` secret context to the `test-database` context, and `api` to `
 
 This mapping is honored by **both** `kici run <event> --local` and `kici run remote`:
 
-- For a local **`kici run <event> --local`** (see [`kici run <event> --local`](./cli/runs-and-approvals.md#kici-run-event---local)), each named context is resolved from your local secret files (`.kici/.secrets`, `.env.local`, `secrets.yaml`, and `--env` flags).
+- For a local **`kici run <event> --local`** (see [`kici run <event> --local`](./cli/runs-and-approvals.md#kici-run-event---local)), each named context is resolved from the contexts in your local secret files, `.kici/.secrets` and `.kici/secrets.yaml`.
 - For **`kici run remote`**, each named context maps to an orchestrator **context**, and the orchestrator resolves that context's secrets for the run. The target context must be flagged `allowLocalExecution: true` — mapping a context to a missing or non-test context rejects the run (see [Secret contexts for testing](#secret-contexts-for-testing) below).
 
 **A fixture `secrets:` mapping is fail-closed; a job's bound `context:` is not.** The reject above applies only to the fixture `secrets:` mapping — an explicit request for that context's secrets. A job's own bound `context:` (`job('deploy', { context: 'production', … })`) is treated differently on a test run: if it resolves to a non-test or unconfigured context it is **skipped with a warning**, not rejected. So a job that deploys to production in real runs stays locally testable for its non-secret logic. `kici run remote` prints a warning naming the skipped context(s), and the dashboard run view shows the same notice. See [Skip-on-test](contexts.md#multiple-contexts-per-job) in the contexts guide.
@@ -395,7 +395,7 @@ The goal of the test-secret model is to let test runs reach **test-only credenti
 
 ### CLI-uploaded local secrets
 
-`kici run remote` collects the same local secret values that `kici run <event> --local` reads — `.kici/.secrets`, `.kici/.env.local`, `.kici/secrets.yaml`, and any `--env KEY=VALUE` flags — and uploads them **encrypted** to the orchestrator alongside the run. The orchestrator decrypts them only to inject them into the agent for that run; the control plane never sees the values.
+`kici run remote` collects your local secret values — `.kici/.secrets`, `.kici/.env.local`, `.kici/secrets.yaml`, and any `--env KEY=VALUE` flags — and uploads them **encrypted** to the orchestrator alongside the run. The orchestrator decrypts them only to inject them into the agent for that run; the control plane never sees the values.
 
 ```bash
 # Provide an ad-hoc test value for a single remote run

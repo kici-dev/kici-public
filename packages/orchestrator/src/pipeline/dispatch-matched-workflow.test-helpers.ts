@@ -61,6 +61,8 @@ export interface SingleJobContextOptions {
   checkRunReporter?: unknown;
   /** The static job's lock checkout: a boolean sets `checkout`, an object sets `checkoutOptions`. */
   jobCheckout?: boolean | Record<string, unknown>;
+  /** The static job's lock `gracePeriod`, in seconds. */
+  jobGracePeriod?: number;
 }
 
 /** The single static `build` job workflow, shaped by the fixture options. */
@@ -89,6 +91,7 @@ function makeSingleJobWorkflow(over: SingleJobContextOptions): LockWorkflow {
         ...(over.withDynamicContext ? { contexts: [{ dynamic: true }] } : {}),
         ...(typeof over.jobCheckout === 'boolean' ? { checkout: over.jobCheckout } : {}),
         ...(typeof over.jobCheckout === 'object' ? { checkoutOptions: over.jobCheckout } : {}),
+        ...(over.jobGracePeriod !== undefined ? { gracePeriod: over.jobGracePeriod } : {}),
         ...(over.withDeferredInit
           ? {
               matrix: {

@@ -100,7 +100,7 @@ interface ForkRunnerOptions {
    * would otherwise re-add the host's value from the allowlist).
    */
   unsetEnv?: readonly string[];
-  /** Agent cap on the grace period, ms; effective grace is min(job, this). Default 30_000. */
+  /** Agent cap on the grace period (cancel hooks included), ms; effective grace is min(job, this). Default 30_000. */
   maxGracePeriodMs?: number;
   /** Opt-in dedicated user (uid, `uid:gid`, or name); unset runs as the agent's uid. */
   runnerUser?: string;
@@ -117,20 +117,42 @@ interface ForkRunnerOptions {
 
 /**
  * Cancel state machine; prevents races between force-cancel and hook completion.
- * - cancelling: SIGTERM sent, hooks may be running
+ * - cancelling: abort sent, hooks may be running
  * - force_killing: SIGKILL sent, no hooks
  */
 type ForkState = 'running' | 'cancelling' | 'force_killing';
 
+/** Default grace period, and the agent cap on a job's requested grace period. */
+const DEFAULT_GRACE_PERIOD_MS = 30_000;
+
+/** The job's `gracePeriod` (seconds) in ms; undefined when unset or not a finite, non-negative number. */
+export function jobGracePeriodMs(jobConfig: Record<string, unknown>): number | undefined {
+  const seconds = jobConfig.gracePeriod;
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return undefined;
+  return seconds * 1000;
+}
+
+/**
+ * Whether a graceful cancel also sends SIGTERM to the spawned child. The IPC
+ * `abort` already starts the runner's cancel path. Under bwrap the child is
+ * `bwrap` itself: SIGTERM kills it, and `--die-with-parent` then SIGKILLs the
+ * runner before its hooks run. On Windows `kill('SIGTERM')` is a hard kill.
+ */
+function sigtermOnGracefulCancel(useBwrap: boolean, platform: NodeJS.Platform): boolean {
+  return !useBwrap && platform !== 'win32';
+}
+
 export interface ForkRunnerHandle {
   child: ChildProcess;
   result: Promise<JobExecutionResult>;
-  /** SIGTERM -> SIGKILL. Legacy; prefer cancel(). */
-  abort: () => Promise<void>;
+  /** Cancel (graceful unless `force`), then wait for the result. */
+  abort: (opts?: { force?: boolean }) => Promise<void>;
   kill: () => void;
   /**
-   * @param force false: SIGTERM, grace period, then SIGKILL. true: SIGKILL now, skip hooks.
-   * @param gracePeriodMs Graceful only; capped by the agent's maxGracePeriodMs.
+   * @param force false: abort (plus SIGTERM where safe), grace period, then SIGKILL.
+   *   true: SIGKILL now, skip hooks.
+   * @param gracePeriodMs Graceful only; defaults to the job's `gracePeriod`, then
+   *   30s, and is capped by the agent's maxGracePeriodMs.
    */
   cancel: (force: boolean, gracePeriodMs?: number) => void;
   /** Leads its own process group (bare-metal, non-bwrap, orphan cleanup on); gates `reap()`. */
@@ -1042,10 +1064,14 @@ function handleChildExitWithoutCompletion(
 function buildCancelFn(
   child: ChildProcess,
   ctx: ForkRunnerCtx,
-  defaultGracePeriodMs: number,
-  agentMaxGracePeriodMs: number,
-  detached: boolean,
+  opts: {
+    defaultGracePeriodMs: number;
+    agentMaxGracePeriodMs: number;
+    detached: boolean;
+    sigterm: boolean;
+  },
 ): (force: boolean, gracePeriodMs?: number) => void {
+  const { defaultGracePeriodMs, agentMaxGracePeriodMs, detached, sigterm } = opts;
   const doForceCancel = (): void => {
     ctx.state.forkState = 'force_killing';
     safeSendToChild(child, { type: 'abort', force: true });
@@ -1061,17 +1087,23 @@ function buildCancelFn(
 
   return (force: boolean, gracePeriodMs?: number) => {
     if (ctx.state.forkState === 'force_killing') return;
-    if (force || ctx.state.forkState === 'cancelling') {
+    if (force) {
       doForceCancel();
       return;
     }
+    // A repeated graceful cancel (the job's abort signal and the sandbox abort
+    // both deliver one) keeps the grace period; only `force` or the grace
+    // timer escalates to SIGKILL.
+    if (ctx.state.forkState === 'cancelling') return;
 
     ctx.state.forkState = 'cancelling';
     safeSendToChild(child, { type: 'abort', force: false });
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      // Process may already be dead
+    if (sigterm) {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Process may already be dead
+      }
     }
 
     const effectiveGracePeriod = Math.min(
@@ -1140,8 +1172,9 @@ export function createForkRunner(
   }
 
   const stderrLines = setupChildStdioCapture(child);
-  const defaultGracePeriodMs = 30_000;
-  const agentMaxGracePeriodMs = options.maxGracePeriodMs ?? defaultGracePeriodMs;
+  const defaultGracePeriodMs =
+    jobGracePeriodMs(dispatch.jobConfig as Record<string, unknown>) ?? DEFAULT_GRACE_PERIOD_MS;
+  const agentMaxGracePeriodMs = options.maxGracePeriodMs ?? DEFAULT_GRACE_PERIOD_MS;
 
   // Hoisted so kill() can clear timers synchronously, before the exit handler fires.
   const cancelTimers: NodeJS.Timeout[] = [];
@@ -1186,7 +1219,12 @@ export function createForkRunner(
       `[fork-runner] Child process spawned: pid=${child.pid}, runner=${options.runnerPath}, cwd=${effectiveWorkDir}\n`,
     );
 
-    cancelFn = buildCancelFn(child, ctx, defaultGracePeriodMs, agentMaxGracePeriodMs, detached);
+    cancelFn = buildCancelFn(child, ctx, {
+      defaultGracePeriodMs,
+      agentMaxGracePeriodMs,
+      detached,
+      sigterm: sigtermOnGracefulCancel(options.useBwrap === true, process.platform),
+    });
 
     child.on('message', (msg: RunnerToAgentMessage) => relayChildIpcMessage(msg, dispatch, ctx));
     child.on('exit', (code, signal) => handleChildExitWithoutCompletion(code, signal, ctx));
@@ -1210,8 +1248,8 @@ export function createForkRunner(
   return {
     child,
     result,
-    abort: async () => {
-      cancelFn(false);
+    abort: async (opts = {}) => {
+      cancelFn(opts.force === true);
       await result;
     },
     kill: () => {

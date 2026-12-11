@@ -1005,3 +1005,59 @@ describe('ContainerSandbox built-image reclaim without a container', () => {
     expect(removeImage).not.toHaveBeenCalled();
   });
 });
+
+describe('ContainerSandbox.abort', () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.useRealTimers());
+
+  async function startedSandbox() {
+    const mocks = mockDocker();
+    const sandbox = new ContainerSandbox({
+      docker: mocks.docker,
+      image: 'node:20-alpine',
+      runnerPath: '/host/runner.js',
+      env: {},
+      jobId: 'job-abort',
+      hardening: hardening(),
+    });
+    await sandbox.setup({ workDir: '/work', env: {} });
+    return { sandbox, stop: mocks.stop };
+  }
+
+  /** Stand in for the runner's attached stdin, which `executeJob` sets. */
+  function attachRunnerStdin(sandbox: ContainerSandbox): ReturnType<typeof vi.fn> {
+    const write = vi.fn();
+    (sandbox as unknown as { execStream: { write: typeof write } }).execStream = { write };
+    return write;
+  }
+
+  it('a force abort writes a force abort line and stops the container without the grace period', async () => {
+    const { sandbox, stop } = await startedSandbox();
+    const write = attachRunnerStdin(sandbox);
+    vi.useFakeTimers();
+
+    // fails-when: the force flag is dropped, so the runner reads a graceful
+    // abort, the stop waits the 10s grace period, and the cancel hooks run.
+    const aborted = sandbox.abort({ force: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledWith(JSON.stringify({ type: 'abort', force: true }) + '\n');
+    expect(stop).toHaveBeenCalledWith({ t: 0 });
+    await vi.advanceTimersByTimeAsync(10_100);
+    await aborted;
+  });
+
+  it('a graceful abort stops the container only after the grace period', async () => {
+    const { sandbox, stop } = await startedSandbox();
+    const write = attachRunnerStdin(sandbox);
+    vi.useFakeTimers();
+
+    // breaks-if-wrong: a graceful abort still tells the runner to run its hooks.
+    const aborted = sandbox.abort();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(write).toHaveBeenCalledWith(JSON.stringify({ type: 'abort' }) + '\n');
+    expect(stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_100);
+    await aborted;
+    expect(stop).toHaveBeenCalledWith({ t: 0 });
+  });
+});

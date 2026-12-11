@@ -1,19 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Hono } from 'hono';
 import { createSourceRoutes, type RedeliverDeliveries } from './admin-sources.js';
-import type { SourceStore } from '../sources/source-store.js';
-
-function createMockSourceStore(overrides?: Partial<SourceStore>): SourceStore {
-  return {
-    addSource: vi.fn(),
-    listSources: vi.fn().mockResolvedValue([]),
-    getSource: vi.fn().mockResolvedValue(null),
-    getSourceWithSecrets: vi.fn().mockResolvedValue(null),
-    updateSource: vi.fn(),
-    removeSource: vi.fn(),
-    ...overrides,
-  } as unknown as SourceStore;
-}
+import { createMockSourceStore } from './admin-sources.test-helpers.js';
 
 const githubSourceWithSecrets = {
   routing_key: 'github:42',

@@ -248,6 +248,69 @@ describe('global config management', () => {
       expect(mode).toBe(0o600);
     });
 
+    it('tightens an existing world-readable config file to 0o600', async () => {
+      const kiciDir = path.join(tempDir, '.kici');
+      await fs.mkdir(kiciDir, { recursive: true });
+      const configPath = path.join(kiciDir, 'config');
+      await fs.writeFile(configPath, '{}\n', { mode: 0o644 });
+      await fs.chmod(configPath, 0o644);
+
+      await saveGlobalConfig({ pat: 'secret-token' });
+
+      expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
+    });
+
+    it('never writes the tokens into the inode of the existing config file', async () => {
+      const kiciDir = path.join(tempDir, '.kici');
+      await fs.mkdir(kiciDir, { recursive: true });
+      const configPath = path.join(kiciDir, 'config');
+      await fs.writeFile(configPath, '{}\n', { mode: 0o644 });
+      const earlyReader = await fs.open(configPath, 'r');
+      try {
+        await saveGlobalConfig({ pat: 'secret-token' });
+
+        // fails-when: the save writes in place, so the early descriptor sees the token.
+        expect(await earlyReader.readFile('utf-8')).toBe('{}\n');
+        expect(JSON.parse(await fs.readFile(configPath, 'utf-8'))).toEqual({
+          pat: 'secret-token',
+        });
+      } finally {
+        await earlyReader.close();
+      }
+    });
+
+    it('leaves no temporary file next to the config', async () => {
+      await saveGlobalConfig({ pat: 'first' });
+      await saveGlobalConfig({ pat: 'second' });
+
+      expect(await fs.readdir(path.join(tempDir, '.kici'))).toEqual(['config']);
+    });
+
+    it('removes the temporary file when a directory blocks the rename', async () => {
+      const kiciDir = path.join(tempDir, '.kici');
+      await fs.mkdir(path.join(kiciDir, 'config'), { recursive: true });
+
+      await expect(saveGlobalConfig({ pat: 'secret-token' })).rejects.toThrow();
+
+      expect(await fs.readdir(kiciDir)).toEqual(['config']);
+    });
+
+    it('writes through a symlinked config and keeps the link', async () => {
+      const kiciDir = path.join(tempDir, '.kici');
+      await fs.mkdir(kiciDir, { recursive: true });
+      const realPath = path.join(tempDir, 'dotfiles-config');
+      await fs.writeFile(realPath, '{}\n', { mode: 0o600 });
+      const configPath = path.join(kiciDir, 'config');
+      await fs.symlink(realPath, configPath);
+
+      await saveGlobalConfig({ pat: 'secret-token' });
+
+      expect((await fs.lstat(configPath)).isSymbolicLink()).toBe(true);
+      expect(JSON.parse(await fs.readFile(realPath, 'utf-8'))).toEqual({ pat: 'secret-token' });
+      expect((await fs.stat(realPath)).mode & 0o777).toBe(0o600);
+      expect(await fs.readdir(tempDir)).not.toContainEqual(expect.stringMatching(/\.tmp$/));
+    });
+
     it('writes valid JSON with 2-space indent', async () => {
       await saveGlobalConfig({ pat: 'test', endpoint: 'https://example.com' });
 

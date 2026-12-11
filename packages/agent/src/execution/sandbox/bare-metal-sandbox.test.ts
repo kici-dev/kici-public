@@ -77,6 +77,28 @@ describe('BareMetalSandbox', () => {
     vi.useRealTimers();
   });
 
+  /** Starts a job on a fresh sandbox whose runner is a fake child process. */
+  function startJob(opts: { bwrap?: boolean } = {}) {
+    const fakeChild = createFakeChild();
+    if (opts.bwrap) vi.mocked(spawn).mockReturnValue(fakeChild);
+    else mockFork.mockReturnValue(fakeChild);
+    const sandbox = new BareMetalSandbox({
+      runnerPath: '/opt/kici/runner.js',
+      sandbox: opts.bwrap === true,
+      env: {},
+    });
+    const controller = new AbortController();
+    const execPromise = sandbox.executeJob({
+      dispatch: createTestDispatch(),
+      onStepStatus: vi.fn(),
+      onLogLine: vi.fn(),
+      onEventEmit: vi.fn(),
+      onConcurrencyReport: vi.fn(),
+      signal: controller.signal,
+    });
+    return { fakeChild, sandbox, controller, execPromise };
+  }
+
   describe('setup', () => {
     it('validates runner path exists', async () => {
       mockAccess.mockResolvedValue(undefined);
@@ -406,24 +428,7 @@ describe('BareMetalSandbox', () => {
     });
 
     it('sends execute message after ready', async () => {
-      const fakeChild = createFakeChild();
-      mockFork.mockReturnValue(fakeChild);
-
-      const sandbox = new BareMetalSandbox({
-        runnerPath: '/opt/kici/runner.js',
-        sandbox: false,
-        env: {},
-      });
-
-      const controller = new AbortController();
-      const execPromise = sandbox.executeJob({
-        dispatch: createTestDispatch(),
-        onStepStatus: vi.fn(),
-        onLogLine: vi.fn(),
-        onEventEmit: vi.fn(),
-        onConcurrencyReport: vi.fn(),
-        signal: controller.signal,
-      });
+      const { fakeChild, execPromise } = startJob();
 
       fakeChild.emit('message', { type: 'ready' } satisfies RunnerToAgentMessage);
 
@@ -472,24 +477,7 @@ describe('BareMetalSandbox', () => {
 
   describe('abort', () => {
     it('sends abort IPC message and SIGTERM immediately on graceful cancel', async () => {
-      const fakeChild = createFakeChild();
-      mockFork.mockReturnValue(fakeChild);
-
-      const sandbox = new BareMetalSandbox({
-        runnerPath: '/opt/kici/runner.js',
-        sandbox: false,
-        env: {},
-      });
-
-      const controller = new AbortController();
-      const execPromise = sandbox.executeJob({
-        dispatch: createTestDispatch(),
-        onStepStatus: vi.fn(),
-        onLogLine: vi.fn(),
-        onEventEmit: vi.fn(),
-        onConcurrencyReport: vi.fn(),
-        signal: controller.signal,
-      });
+      const { fakeChild, controller, execPromise } = startJob();
 
       // Trigger abort via AbortController (delegates to graceful cancel)
       controller.abort();
@@ -509,6 +497,90 @@ describe('BareMetalSandbox', () => {
 
       const result = await execPromise;
       expect(result.status).toBe('cancelled');
+    });
+
+    it('keeps the grace period when the abort signal and abort() both cancel', async () => {
+      const { fakeChild, sandbox, controller, execPromise } = startJob();
+
+      // The job runner's graceful cancel, in its order.
+      controller.abort();
+      void sandbox.abort({ force: false });
+
+      // fails-when: the second graceful cancel escalates to SIGKILL at once,
+      // killing the runner before its onCancel and cleanup hooks run.
+      expect(fakeChild.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(fakeChild.kill).not.toHaveBeenCalledWith('SIGKILL');
+      vi.advanceTimersByTime(29_000);
+      expect(fakeChild.kill).not.toHaveBeenCalledWith('SIGKILL');
+
+      fakeChild.emit('message', { type: 'job.complete', status: 'cancelled', stepResults: [] });
+      fakeChild.emit('exit', 0, null);
+      expect((await execPromise).status).toBe('cancelled');
+    });
+
+    it('still sends SIGKILL when the grace period of a repeated graceful cancel expires', async () => {
+      const { fakeChild, sandbox, controller, execPromise } = startJob();
+
+      controller.abort();
+      const aborted = sandbox.abort({ force: false });
+      vi.advanceTimersByTime(29_900);
+      expect(fakeChild.kill).not.toHaveBeenCalledWith('SIGKILL');
+
+      // fails-when: the repeated graceful cancel drops the grace timer, so a
+      // runner whose hooks hang is never killed.
+      vi.advanceTimersByTime(200);
+      expect(fakeChild.kill).toHaveBeenCalledWith('SIGKILL');
+
+      fakeChild.emit('exit', null, 'SIGKILL');
+      await aborted;
+      expect((await execPromise).status).toBe('cancelled');
+    });
+
+    it('sends SIGKILL at once on a force abort', async () => {
+      const { fakeChild, sandbox, execPromise } = startJob();
+
+      // fails-when: the sandbox drops the force flag, so the abort is graceful:
+      // SIGTERM and a grace period in which the cancel hooks run.
+      const aborted = sandbox.abort({ force: true });
+
+      expect(fakeChild.send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'abort', force: true }),
+      );
+      expect(fakeChild.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(fakeChild.kill).not.toHaveBeenCalledWith('SIGTERM');
+
+      fakeChild.emit('exit', null, 'SIGKILL');
+      await aborted;
+      expect((await execPromise).status).toBe('cancelled');
+    });
+
+    it('under bwrap, a graceful abort sends the IPC abort and no SIGTERM to bwrap', async () => {
+      const { fakeChild, sandbox, execPromise } = startJob({ bwrap: true });
+
+      const aborted = sandbox.abort({ force: false });
+      expect(fakeChild.send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'abort', force: false }),
+      );
+      // fails-when: SIGTERM reaches the bwrap process, which dies and SIGKILLs
+      // the runner (--die-with-parent) before its cancel hooks run.
+      expect(fakeChild.kill).not.toHaveBeenCalled();
+
+      fakeChild.emit('message', { type: 'job.complete', status: 'cancelled', stepResults: [] });
+      fakeChild.emit('exit', 0, null);
+      await aborted;
+      expect((await execPromise).status).toBe('cancelled');
+    });
+
+    it('sends SIGKILL at once on a force abort under bwrap', async () => {
+      const { fakeChild, sandbox, execPromise } = startJob({ bwrap: true });
+
+      // breaks-if-wrong: dropping SIGTERM under bwrap must not stop a force kill.
+      const aborted = sandbox.abort({ force: true });
+      expect(fakeChild.kill).toHaveBeenCalledWith('SIGKILL');
+
+      fakeChild.emit('exit', null, 'SIGKILL');
+      await aborted;
+      expect((await execPromise).status).toBe('cancelled');
     });
   });
 

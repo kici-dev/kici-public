@@ -30,6 +30,7 @@ import {
   type HostRosterStore,
 } from '../agent/host-roster.js';
 import type { AgentRegistry } from '../agent/registry.js';
+import { AgentApiRefusalError } from './agent-api-registry.js';
 import type { AgentTokenStore } from '../agent/token-store.js';
 import type { SecretResolver } from '../secrets/secret-resolver.js';
 import type { AccessLogWriter } from '../audit/access-log.js';
@@ -325,7 +326,7 @@ export function createPresignAgentPackageHandler(
     const presigned = await presignAgentPackageDownload(deps.agentPackages, version, platform);
     if (!presigned) {
       recordBringup(deps, 'fleet.init_runner.bringup', callingAgentId, targetAgentId, 'denied');
-      throw new Error(
+      throw new AgentApiRefusalError(
         `no agent payload for version ${version} (${platform}) in the cache bucket — run \`kici-admin agent package --platform ${platform} --upload\``,
       );
     }
@@ -486,7 +487,7 @@ export function createRestageAgentHandler(
       : { available: false, missing: platforms };
     if (!gate.available) {
       recordBringup(deps, 'fleet.init_runner.bringup', callingAgentId, targetAgentId, 'denied');
-      throw new Error(
+      throw new AgentApiRefusalError(
         `refusing to re-stage ${targetAgentId} to ${version}: payload unavailable for ${gate.missing.join(', ')} (run \`kici-admin agent package --upload\`)`,
       );
     }
@@ -494,7 +495,7 @@ export function createRestageAgentHandler(
     const restart = resolveRestartSpec(parseProps(row.host_properties));
     if (!restart) {
       recordBringup(deps, 'fleet.init_runner.bringup', callingAgentId, targetAgentId, 'denied');
-      throw new Error(
+      throw new AgentApiRefusalError(
         `host ${targetAgentId} declares no restart method (set ${AGENT_SERVICE_KEY} or ${RESTART_STOP_KEY}/${RESTART_START_KEY} via \`kici-admin host declare --prop\`)`,
       );
     }

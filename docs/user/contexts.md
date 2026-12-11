@@ -300,7 +300,7 @@ Held runs can be approved:
 - Via the **dashboard** on the [Approval queue](dashboard/contexts-and-secrets.md#approval-queue) page, which lists security and context holds together
 - Via a PR comment: `/kici approve` (commenter must have `ci_trust:write+`)
 
-A hold raised by the fork switch covers the whole pull request and uses the org's approval expiry (default 72 hours). A `minimumTrust` hold is raised by a context, so it uses that context's own hold expiry (default one hour). A job carrying both a reviewer approval hold and a security hold carries both expiries, and whichever comes first ends the hold: an expired hold fails the run with an expiry reason.
+A hold raised by the fork switch covers the whole pull request and uses the org's approval expiry (default 72 hours). A `minimumTrust` hold is raised by a context, so it uses that context's own hold expiry (default one hour). A job carrying both a reviewer approval hold and a security hold carries both expiries, and whichever comes first ends the hold: an expired hold fails the job with an expiry reason.
 
 While the fork switch is holding a pull request, its [organization-wide workflow](global-workflows.md#holds-approvals-and-pull-requests-from-forks) runs wait in the same security queue. They are the pull request's global runs, plus one `__globaleval__<owner>/<repo>` evaluation run for each workflow repository that needs a pre-run evaluation. Approving the hold runs them with the pull request's own workflows.
 

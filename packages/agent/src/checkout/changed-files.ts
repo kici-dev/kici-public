@@ -7,6 +7,7 @@ import {
   type DiffRangeEvent,
 } from '@kici-dev/engine';
 import type { GitAuth } from './git-clone.js';
+import { basicAuthGitEnv } from './git-config-env.js';
 import { setupSshAuth } from './ssh-auth.js';
 
 export interface ChangedFilesResult {
@@ -21,10 +22,8 @@ export interface ChangedFilesResult {
  * remote.
  */
 export interface GitAuthCtx {
-  /** Per-command `-c` flags (http.extraHeader for basic auth). */
-  args: string[];
-  /** GIT_SSH_COMMAND for ssh auth. */
-  env?: Record<string, string>;
+  /** The git env: an `http.extraHeader` entry for basic auth, GIT_SSH_COMMAND for ssh. */
+  env?: NodeJS.ProcessEnv;
   /** Tears down temp SSH key material. */
   cleanup?: () => Promise<void>;
 }
@@ -39,11 +38,9 @@ const DEEPEN_STEP = 50;
 const BASE_GIT_ARGS = ['-c', 'safe.directory=*', '-c', 'core.quotePath=false'];
 
 export async function buildAuthCtx(auth: GitAuth | undefined): Promise<GitAuthCtx> {
-  if (!auth) return { args: [] };
+  if (!auth) return {};
   if (auth.kind === 'basic') {
-    const user = auth.user ?? 'x-access-token';
-    const basic = Buffer.from(`${user}:${auth.secret}`).toString('base64');
-    return { args: ['-c', `http.extraHeader=Authorization: Basic ${basic}`] };
+    return { env: basicAuthGitEnv(process.env, auth.user ?? 'x-access-token', auth.secret) };
   }
   // ssh: a fresh temp key, since the clone's was already wiped.
   const sshSetup = await setupSshAuth({
@@ -52,17 +49,16 @@ export async function buildAuthCtx(auth: GitAuth | undefined): Promise<GitAuthCt
     knownHosts: auth.sshKnownHostsPem,
   });
   return {
-    args: [],
-    env: { GIT_SSH_COMMAND: sshSetup.gitSshCommand },
+    env: { ...process.env, GIT_SSH_COMMAND: sshSetup.gitSshCommand },
     cleanup: () => sshSetup.cleanup(),
   };
 }
 
 function git(workDir: string, args: string[], ctx: GitAuthCtx): string {
-  return execFileSync('git', [...ctx.args, ...BASE_GIT_ARGS, '-C', workDir, ...args], {
+  return execFileSync('git', [...BASE_GIT_ARGS, '-C', workDir, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    ...(ctx.env && { env: { ...process.env, ...ctx.env } }),
+    ...(ctx.env && { env: ctx.env }),
   });
 }
 

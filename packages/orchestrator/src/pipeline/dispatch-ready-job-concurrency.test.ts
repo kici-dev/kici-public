@@ -115,7 +115,11 @@ function gateDb(running: number, context: string | null = 'prod', onCountRunning
       where: function (this: unknown) {
         return this;
       },
-      execute: async () => undefined,
+      returning: function (this: unknown) {
+        return this;
+      },
+      // The consume claims the row the job's pending context was stored in.
+      execute: async () => [{ job_name: 'stored' }],
       returningAll: function (this: unknown) {
         return this;
       },

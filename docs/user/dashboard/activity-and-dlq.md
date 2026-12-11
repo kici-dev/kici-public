@@ -15,7 +15,7 @@ The **Export JSONL** button downloads the currently-filtered activity view as a 
 
 ## DLQ
 
-The DLQ (dead-letter queue) page lists internal events whose dispatch attempts were exhausted (or that hit a non-retryable error). Each row shows when the event landed in the DLQ, the event name, the attempt count, the failure reason, and the last error message.
+The DLQ (dead-letter queue) page lists internal events whose dispatch attempts were exhausted (or that hit a non-retryable error). Each row shows when the event landed in the DLQ, the event name, its source, the attempt count, the failure reason, and the last error message. The source is the routing key of the delivery that emitted the event, plus a link to the run that emitted it when one did.
 
 
 Both actions ask for confirmation first. If the action fails -- for example the orchestrator is unreachable -- the dialog closes and a red notification names the failure, so a failed retry is never mistaken for a successful one. The notification stays on screen until you dismiss it.

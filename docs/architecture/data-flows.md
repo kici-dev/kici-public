@@ -597,13 +597,15 @@ POST /webhook/:orgId/generic/:sourceId
   |      |-- Relay via WebSocket to orchestrator (see internal/platform/data-flows.md)
   |      v
   +--> Orchestrator path (direct or via Platform relay):
-         |-- GenericSourceManager.getByOrgAndName(orgId, sourceId)
-         |-- Payload size check (per-source maxPayloadBytes)
-         |-- Rate limit check (per-source rateLimitRpm)
+         |-- Direct route only: GenericSourceManager.getByOrgAndName(orgId, sourceId),
+         |   payload size check (per-source maxPayloadBytes),
+         |   rate limit check (per-source rateLimitRpm)
+         |-- Relay only: ingest admission (shed_retry_later when saturated),
+         |   source lookup by routing key
          |-- Verify signature (HMAC-SHA256, bearer token, IP allowlist, or none)
-         |-- Deduplication check (idempotency key within dedup window)
-         |-- GenericWebhookNormalizer.normalizeGenericRequest() -> event type + payload
-         |-- Allowed-events check (per-source allowedEvents)
+         |-- Resolve the event type (source eventTypeHeader / eventTypePath, then X-Event-Type)
+         |-- Source gate: idempotency key within the dedup window, then the
+         |   per-source allowedEvents check
          |-- Hand off to the webhook pipeline (429 + Retry-After when ingest sheds)
          |-- Match registered workflows from the RegistrationIndex (cross-source dispatch)
          |-- Dispatch matched jobs to agents
@@ -810,7 +812,7 @@ Output chaining allows steps to consume outputs from preceding steps (within a j
 When workflow code runs at definition time (`step()`, `job()` calls):
 
 - `step()` creates an `OutputProxy<T>` via `createStepOutputProxy(stepRef)` and attaches it as `.result`. The proxy reads the step name when a property is read, not when the proxy is built, so an unnamed step resolves under the `step-N` name the runner assigns before any step runs
-- `job()` creates an `OutputProxy<TOutputs>` (the job's inferred output shape — nested by step name for a multi-step job, flat for the `run:` shorthand) via `createJobOutputProxy(jobName)` and attaches it as `.result`, so cross-job reads type-check
+- `job()` creates an `OutputProxy<TOutputs>` (the job's inferred output shape, nested by step name; a `run:` shorthand job's only step is `step-1`) via `createJobOutputProxy(jobName)` and attaches it as `.result`, so cross-job reads type-check
 - The proxy is an ES6 `Proxy` object that defers all property access to a module-global `OutputsMap`
 - No outputs exist yet -- accessing `.result.field` before execution throws "has not produced outputs yet"
 

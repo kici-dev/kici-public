@@ -15,6 +15,7 @@ function baseConfig(overrides = {}) {
 function baseCtx(overrides: Partial<AfterJobContext> = {}): AfterJobContext {
   return {
     completionHooksRan: true,
+    forceCancelled: false,
     jobFailed: false,
     backend: 'bare-metal',
     declaresCleanup: false,
@@ -61,6 +62,33 @@ describe('BetweenJobsController.afterJob', () => {
     );
     expect(rerun).toHaveBeenCalled();
     expect(out.rerun).toBe('success');
+  });
+
+  it('skips the out-of-band re-run after a force cancel, but still reaps, deletes and resets', async () => {
+    const rerun = vi.fn().mockResolvedValue({ status: 'success', durationMs: 10 });
+    const reset = vi.fn().mockResolvedValue({ status: 'success', durationMs: 5 });
+    const reap = vi.fn().mockResolvedValue(1);
+    const deleteWorkdir = vi.fn().mockResolvedValue(undefined);
+    const c = new BetweenJobsController({ config: baseConfig(), rerun, reset });
+    // fails-when: a force-cancelled job (no completion marker, cleanup declared)
+    // still gets its cleanup and onFailure hooks run out-of-band.
+    const out = await c.afterJob(
+      baseCtx({
+        completionHooksRan: false,
+        forceCancelled: true,
+        jobFailed: true,
+        declaresCleanup: true,
+        reap,
+        deleteWorkdir,
+        cleanupSpawn: vi.fn().mockResolvedValue(undefined),
+      }),
+    );
+    expect(rerun).not.toHaveBeenCalled();
+    expect(out.rerun).toBe('skipped');
+    // breaks-if-wrong: the host resources of a force-cancelled job are still released.
+    expect(reap).toHaveBeenCalled();
+    expect(deleteWorkdir).toHaveBeenCalled();
+    expect(reset).toHaveBeenCalled();
   });
 
   it('does not re-run cleanup when no cleanupSpawn is provided', async () => {

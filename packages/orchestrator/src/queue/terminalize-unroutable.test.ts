@@ -271,7 +271,8 @@ describe('terminalizeUnroutableJob and the global-eval tracker', () => {
   /**
    * A round job is the one queue entry with an in-process awaiter and no
    * `execution_runs` row, so every other branch of `terminalizeUnroutableJob`
-   * is a no-op and the stub models only the first update returning zero rows.
+   * is a no-op: the stub's update matches zero rows and its run lookup finds
+   * nothing.
    */
   const zeroRowDb = () =>
     ({
@@ -282,6 +283,15 @@ describe('terminalizeUnroutableJob and the global-eval tracker', () => {
           },
           executeTakeFirst: async () => ({ numUpdatedRows: 0n }),
         }),
+      }),
+      selectFrom: () => ({
+        select() {
+          return this;
+        },
+        where() {
+          return this;
+        },
+        executeTakeFirst: async () => undefined,
       }),
     }) as unknown as TerminalizeDeps['db'];
 

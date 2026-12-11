@@ -134,7 +134,13 @@ The left panel shows a tree of jobs and their steps:
 **Hook steps** -- lifecycle hook steps (e.g. `onCancel`, `cleanup`, `onSuccess`) are displayed with a distinct badge to differentiate them from regular steps.
 
 
-**Auto-expand on failure** -- when viewing a failed run, the first failed job is automatically expanded and the failed step is selected.
+**Landing selection** -- when you open a run from a link that names no job or step, the dashboard selects one:
+
+- When a job failed at a step, the dashboard selects that failed step. When several jobs failed, it uses the latest failed job.
+- When the failed job is an invoke gate, the failed step is in the summoned run. The dashboard waits until the summoned run loads, then selects that step. If the summoned run does not load, the dashboard uses the next rule.
+- Otherwise the dashboard selects the latest job. It skips setup jobs when the run has other jobs.
+
+The dashboard selects once each time you open the run. A run that has no jobs yet selects its first job when that job appears. A link to a job or a step keeps that selection. Status updates during a live run do not move your selection.
 
 **URL sync** -- selecting a job updates the URL to `/runs/:runId/jobs/:jobId`, and selecting a step updates it to `/runs/:runId/jobs/:jobId/steps/:stepIndex`, making selections bookmarkable and shareable.
 

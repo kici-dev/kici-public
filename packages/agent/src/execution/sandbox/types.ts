@@ -41,9 +41,11 @@ export interface ExecutionSandbox {
 
   /**
    * Ask the runner to stop (abort IPC / SIGTERM), wait a backend-specific grace
-   * period (container 10s, bare-metal 30s default), then force-kill.
+   * period (container 10s; bare-metal and Firecracker the job's `gracePeriod`,
+   * capped at 30s), then force-kill. The cancel hooks run inside that grace
+   * period. With `force`, kill at once: the runner runs no cancel hooks.
    */
-  abort(): Promise<void>;
+  abort(opts?: { force?: boolean }): Promise<void>;
 
   /**
    * - Container: docker rm -f

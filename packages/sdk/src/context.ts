@@ -293,8 +293,8 @@ export interface StepContext<TInputs = Record<string, unknown>> {
   /**
    * Resolve outputs from a preceding job by reference.
    *
-   * For a plain upstream this returns the job's collected outputs (step-keyed
-   * for multi-step, flat for run shorthand). For a **matrix** upstream it returns
+   * For a plain upstream this returns the job's collected outputs, keyed by
+   * step name (a run shorthand job's only step is `step-1`). For a **matrix** upstream it returns
    * a {@link MatrixJobOutputs} envelope `{ byMatrix, merged }` keyed by the
    * combination suffix — identical under `kici run --local` and the remote path.
    * Use {@link isMatrixJobOutputs} (or `'byMatrix' in result`) to discriminate.

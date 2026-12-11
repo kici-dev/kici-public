@@ -33,7 +33,8 @@ export interface InvokeResult {
 /**
  * A single-job need: the upstream's outputs proxy plus terminal status. A typed
  * `needs: [jobRef]` threads the reference's outputs into `T`, so
- * `ctx.needs.<job>.result.<field>` is checked.
+ * `ctx.needs.<job>.result.<step>.<field>` is checked. A run shorthand job's
+ * only step is `step-1`.
  */
 export interface SingleNeedEntry<T = Record<string, unknown>> {
   result: OutputProxy<T>;

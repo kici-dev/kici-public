@@ -128,8 +128,22 @@ export class S3CacheStorage implements CacheStorage {
       return { meta: { createdAt, lastAccessedAt }, ...(head.ETag && { etag: head.ETag }) };
     } catch (err: unknown) {
       if (this.isNotFoundError(err)) return null;
-      throw err;
+      throw this.headFailure(key, err);
     }
+  }
+
+  /**
+   * S3 answers a failed HEAD with no body, so the SDK has no error code to read: a 403 reaches
+   * the caller as `UnknownError`. The wrapper names the request, the bucket, the key and the
+   * HTTP status instead.
+   */
+  private headFailure(key: string, err: unknown): Error {
+    const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    const reason = err instanceof Error ? err.message : String(err);
+    return new Error(
+      `S3 HeadObject of ${this.bucket}/${this.objectKey(key)} failed with HTTP ${status ?? 'unknown status'}: ${reason}`,
+      { cause: err },
+    );
   }
 
   /**
@@ -410,7 +424,7 @@ export class S3CacheStorage implements CacheStorage {
       return head.ContentLength ?? null;
     } catch (err: unknown) {
       if (this.isNotFoundError(err)) return null;
-      throw err;
+      throw this.headFailure(key, err);
     }
   }
 

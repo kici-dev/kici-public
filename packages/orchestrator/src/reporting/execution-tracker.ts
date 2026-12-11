@@ -61,6 +61,13 @@ const logger = createLogger({ prefix: 'execution-tracker' });
 const PRUNE_DELAY_MS = 5 * 60 * 1000; // 5 minutes
 
 /**
+ * Upper bound on the log seal a terminal job or run write waits for. A stalled
+ * object store must not hold the job or run non-terminal; the seal goes on in
+ * the background.
+ */
+export const LOG_SEAL_TIMEOUT_MS = 30_000;
+
+/**
  * True when a status-clobber-guarded write actually changed a row.
  *
  * Every terminal `execution_runs` write here is guarded so it cannot overwrite a
@@ -390,6 +397,17 @@ interface WorkflowCompleteCallbackData {
   failureClass?: string;
 }
 
+/** Options of {@link ExecutionTracker.onJobStatus}. */
+export interface JobStatusOptions {
+  /**
+   * Only the caller whose write records the status drives the fan-out. A caller
+   * that finds the same status already recorded stops, and leaves the fan-out to
+   * the writer. For an orchestrator-side ending that two callers can reach at
+   * once, where no other writer records the status without the fan-out.
+   */
+  exclusive?: boolean;
+}
+
 /** Data passed to the onJobComplete callback. */
 interface JobCompleteCallbackData {
   runId: string;
@@ -434,6 +452,18 @@ export interface ExecutionTrackerDeps {
    * callback.
    */
   onRunTerminalCleanup?: (runId: string) => void;
+  /**
+   * Seal the run's buffered step logs. Awaited before every terminal run write,
+   * so a reader that sees the terminal status also reads the last log lines:
+   * on object storage only sealed segments are readable.
+   */
+  sealRunLogs?: (runId: string) => Promise<void>;
+  /**
+   * Seal one job's buffered step logs. Awaited before a terminal job status is
+   * recorded, so the run's finalizer, possibly a sibling coordinator that never
+   * held the job's logs, finds them sealed.
+   */
+  sealJobLogs?: (runId: string, jobId: string, jobName: string) => Promise<void>;
   /** Optional callback to forward step status to Platform. */
   onStepStatusForward?: (
     runId: string,
@@ -801,6 +831,20 @@ function errorText(value: unknown): string {
   return String(value);
 }
 
+/**
+ * The exit code of a step status: a top-level `data.exitCode`, else the
+ * `exitCode` inside the structured `error` that a failed `step.complete` carries.
+ */
+function stepExitCode(data: Record<string, unknown> | undefined): number | undefined {
+  if (typeof data?.exitCode === 'number') return data.exitCode;
+  const error = data?.error;
+  if (error && typeof error === 'object' && 'exitCode' in error) {
+    const exitCode = (error as { exitCode?: unknown }).exitCode;
+    if (typeof exitCode === 'number') return exitCode;
+  }
+  return undefined;
+}
+
 /** One entry of a terminal `job.status`'s `data.stepResults`, as the agent reports it. */
 interface ReportedStepResult {
   /** The entry's position in `stepResults`, which the agent builds in step order. */
@@ -840,6 +884,8 @@ export class ExecutionTracker {
   private readonly observerRegistry?: ObserverRegistry;
   private readonly onExecutionComplete?: ExecutionTrackerDeps['onExecutionComplete'];
   private readonly onRunTerminalCleanup?: ExecutionTrackerDeps['onRunTerminalCleanup'];
+  private readonly sealRunLogsDep?: ExecutionTrackerDeps['sealRunLogs'];
+  private readonly sealJobLogsDep?: ExecutionTrackerDeps['sealJobLogs'];
   private readonly onStepStatusForward?: ExecutionTrackerDeps['onStepStatusForward'];
   private readonly onRunPruned?: ExecutionTrackerDeps['onRunPruned'];
   private readonly onWorkflowComplete?: ExecutionTrackerDeps['onWorkflowComplete'];
@@ -897,6 +943,8 @@ export class ExecutionTracker {
     this.observerRegistry = deps.observerRegistry;
     this.onExecutionComplete = deps.onExecutionComplete;
     this.onRunTerminalCleanup = deps.onRunTerminalCleanup;
+    this.sealRunLogsDep = deps.sealRunLogs;
+    this.sealJobLogsDep = deps.sealJobLogs;
     this.onStepStatusForward = deps.onStepStatusForward;
     this.onRunPruned = deps.onRunPruned;
     this.onWorkflowComplete = deps.onWorkflowComplete;
@@ -1614,12 +1662,16 @@ export class ExecutionTracker {
     timestamp: number,
     agentId?: string,
     data?: Record<string, unknown>,
+    opts?: JobStatusOptions,
   ): Promise<void> {
+    // Outside the run lock: the seal waits on the object store, and holding the
+    // lock would serialize every job of the run behind it.
+    if (TERMINAL_JOB_STATES.has(state)) await this.sealJobLogs(runId, jobId);
     // Serialize against a concurrent addJobsToRun swap; the in-context
     // recursions (enforceSchedulerInvariantOrFail / runSchedulerHook skip →
     // onJobStatus) re-enter inline (see withRunLock).
     return this.withRunLock(runId, () =>
-      this.onJobStatusImpl(runId, jobId, state, timestamp, agentId, data),
+      this.onJobStatusImpl(runId, jobId, state, timestamp, agentId, data, opts),
     );
   }
 
@@ -1630,6 +1682,7 @@ export class ExecutionTracker {
     timestamp: number,
     agentId?: string,
     data?: Record<string, unknown>,
+    opts?: JobStatusOptions,
   ): Promise<void> {
     let run = this.runs.get(runId);
     let job = run?.jobs.get(jobId);
@@ -1644,7 +1697,7 @@ export class ExecutionTracker {
     }
 
     if (run && !job) {
-      job = await this.recoverJobFromDispatchQueue(run, runId, jobId);
+      job = await this.recoverJobFromDb(run, runId, jobId);
     }
 
     // Idempotency: a replayed terminal status equal to the current one is a
@@ -1690,6 +1743,14 @@ export class ExecutionTracker {
           storedStatus,
           knownStatus: job?.status,
           agentId,
+        });
+        return;
+      }
+      if (opts?.exclusive) {
+        logger.info('Job status already recorded by another writer; leaving the fan-out to it', {
+          runId,
+          jobId,
+          status: state,
         });
         return;
       }
@@ -1778,6 +1839,10 @@ export class ExecutionTracker {
       await this.runInvokeGateAggregationHook(runId, jobId);
     }
 
+    if (TERMINAL_JOB_STATES.has(state) && run && !run.completedAt && !this.isRunComplete(runId)) {
+      await this.foldSiblingEndingsWhenRowsTerminal(run, runId);
+    }
+
     // Completion check with stuck-jobs enforcement. The `completedAt` guard
     // keeps finalization idempotent: a late update must not roll the run up a
     // second time (duplicate provider check, second terminal run status).
@@ -1809,6 +1874,13 @@ export class ExecutionTracker {
    */
   private async readyToFinalize(run: RunState, runId: string): Promise<boolean> {
     if (run.completedAt || !this.isRunComplete(runId)) return false;
+    // Here, not in finalizeRunCompletion: before the row reads that decide
+    // completion, so the seal does not widen the window between that decision
+    // and the terminal write, where a sibling writer can also finish the run.
+    // The claim check repeats after the seal, because the stale-detector path
+    // or a finished-elsewhere release can claim the run while it runs.
+    await this.sealRunLogs(runId);
+    if (run.completedAt) return false;
     await this.syncRunJobsFromRows(run, runId);
     if (!this.isRunComplete(runId)) {
       logger.info('Run completion deferred: jobs owned by a sibling coordinator are not terminal', {
@@ -1817,6 +1889,28 @@ export class ExecutionTracker {
       return false;
     }
     return !(await this.registrationWindowHeldByLiveSibling(runId));
+  }
+
+  /**
+   * Fold the shared rows in when this coordinator's map still holds a
+   * non-terminal job but no `execution_jobs` row of the run is non-terminal: a
+   * sibling ended that job without this coordinator hearing, for example a held
+   * job a rejection on another peer failed. Without the fold, the map never reads
+   * complete and only the stale detector ends the run.
+   *
+   * The probe stops at the first non-terminal row, so a run with work left costs
+   * one short indexed read per job that ends.
+   */
+  private async foldSiblingEndingsWhenRowsTerminal(run: RunState, runId: string): Promise<void> {
+    const open = await this.db
+      .selectFrom('execution_jobs')
+      .select('job_id')
+      .where('run_id', '=', runId)
+      .where('status', 'not in', [...TERMINAL_JOB_STATES])
+      .limit(1)
+      .executeTakeFirst();
+    if (open) return;
+    await this.syncRunJobsFromRows(run, runId);
   }
 
   /**
@@ -2080,10 +2174,14 @@ export class ExecutionTracker {
   }
 
   /**
-   * Phase 1b: recover job state from the dispatch_queue into the run's
-   * in-memory map.
+   * Phase 1b: recover job state from the job's own row, else the
+   * dispatch_queue, into the run's in-memory map.
+   *
+   * The row comes first: a gated job's `needs-pending-` placeholder id is not a
+   * UUID, so the `dispatch_queue.id` lookup throws for it, and without its name
+   * the needs cascade and the run's failure summary would key on the id.
    */
-  private async recoverJobFromDispatchQueue(
+  private async recoverJobFromDb(
     run: RunState,
     runId: string,
     jobId: string,
@@ -2097,21 +2195,28 @@ export class ExecutionTracker {
       return existing;
     }
 
-    const queueEntry = await this.db
-      .selectFrom('dispatch_queue')
-      .select(['job_name', 'workflow_name'])
-      .where('id', '=', jobId)
-      .executeTakeFirst();
+    const stored =
+      (await this.db
+        .selectFrom('execution_jobs')
+        .select(['job_name', 'workflow_name'])
+        .where('run_id', '=', runId)
+        .where('job_id', '=', jobId)
+        .executeTakeFirst()) ??
+      (await this.db
+        .selectFrom('dispatch_queue')
+        .select(['job_name', 'workflow_name'])
+        .where('id', '=', jobId)
+        .executeTakeFirst());
 
-    const jobName = queueEntry?.job_name ?? jobId;
+    const jobName = stored?.job_name ?? jobId;
     run.jobs.set(jobId, {
       name: jobName,
-      ...(queueEntry?.workflow_name && { workflowName: queueEntry.workflow_name }),
+      ...(stored?.workflow_name && { workflowName: stored.workflow_name }),
       status: ExecutionJobStatus.enum.pending,
     } as any);
     const job = run.jobs.get(jobId)!;
 
-    logger.info('Recovered in-memory job state from dispatch_queue', {
+    logger.info('Recovered in-memory job state from the database', {
       runId,
       jobId,
       jobName,
@@ -2741,6 +2846,67 @@ export class ExecutionTracker {
   }
 
   /**
+   * Wait, up to {@link LOG_SEAL_TIMEOUT_MS}, for the run's step logs to seal
+   * before its terminal status is written. Never throws.
+   */
+  private async sealRunLogs(runId: string): Promise<void> {
+    const seal = this.sealRunLogsDep;
+    if (!seal) return;
+    await this.boundedSeal(() => seal(runId), { runId });
+  }
+
+  /**
+   * Wait, up to {@link LOG_SEAL_TIMEOUT_MS}, for one job's step logs to seal
+   * before its terminal status is recorded. Never throws.
+   */
+  private async sealJobLogs(runId: string, jobId: string): Promise<void> {
+    const seal = this.sealJobLogsDep;
+    if (!seal) return;
+    try {
+      const jobName = await this.resolveJobName(runId, jobId);
+      await this.boundedSeal(() => seal(runId, jobId, jobName), { runId, jobId, jobName });
+    } catch (err) {
+      logger.warn('Step log seal failed; the terminal status is written without it', {
+        runId,
+        jobId,
+        error: toErrorMessage(err),
+      });
+    }
+  }
+
+  /**
+   * Run `seal`, giving up after {@link LOG_SEAL_TIMEOUT_MS}. A failure or a
+   * timeout is logged, and the caller goes on to its terminal write.
+   */
+  private async boundedSeal(
+    seal: () => Promise<void>,
+    context: Record<string, string>,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timedOut = await Promise.race([
+        seal().then(() => false),
+        new Promise<true>((resolve) => {
+          timer = setTimeout(() => resolve(true), LOG_SEAL_TIMEOUT_MS);
+        }),
+      ]);
+      if (timedOut) {
+        logger.warn('Step logs not sealed within the bound; the terminal status is written first', {
+          ...context,
+          timeoutMs: LOG_SEAL_TIMEOUT_MS,
+        });
+      }
+    } catch (err) {
+      logger.warn('Step log seal failed; the terminal status is written without it', {
+        ...context,
+        error: toErrorMessage(err),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * Phase 10: finalize run completion. Computes overall status, writes the
    * execution_runs row, fires Platform-forwarding + workflow-complete +
    * observer callbacks, and schedules in-memory pruning.
@@ -2791,8 +2957,8 @@ export class ExecutionTracker {
 
     // Monotonic: a row another writer already finished (a sibling coordinator,
     // the build-failure path, a cancel) keeps its verdict. The in-memory
-    // fan-out below still runs: it drains this coordinator's own log buffers
-    // and sheds its own run state, which no other writer can do.
+    // fan-out below still runs: it sheds this coordinator's own run state,
+    // which no other writer can do.
     const terminalWrite = await this.db
       .updateTable('execution_runs')
       .set({
@@ -3047,6 +3213,7 @@ export class ExecutionTracker {
    * non-terminal.
    */
   async onBuildFailed(runId: string, initFailure?: InitFailure): Promise<void> {
+    await this.sealRunLogs(runId);
     const now = new Date();
 
     const failureReason = initFailure?.message ?? 'Build job failed';
@@ -3153,6 +3320,7 @@ export class ExecutionTracker {
       workflowRepo?: WorkflowRepoProvenance;
     },
   ): Promise<void> {
+    await this.sealRunLogs(runId);
     const now = new Date();
     const reason = failureReason ?? 'Build job timed out before execution tracking started';
     const crossRepoProvenance = crossRepoProvenanceOf(repoIdentifier, provenance?.workflowRepo);
@@ -3288,6 +3456,7 @@ export class ExecutionTracker {
       forwardContext?: Partial<ExecutionContext>;
     },
   ): Promise<boolean> {
+    await this.sealRunLogs(args.runId);
     const now = new Date();
     const customerId = await this.resolveCustomerId(args.routingKey);
     const testRunColumns = args.testRun
@@ -3454,6 +3623,8 @@ export class ExecutionTracker {
      */
     workflowRepoIdentifier: string;
   }): Promise<void> {
+    // The round job's attempt logs share this run id.
+    await this.sealRunLogs(args.runId);
     const now = new Date();
     const customerId = await this.resolveCustomerId(args.routingKey);
     const crossRepoWorkflowRepo = crossRepoWorkflowRepoOf(args);
@@ -3768,6 +3939,7 @@ export class ExecutionTracker {
       | { status: typeof ExecutionRunStatus.enum.success }
       | { status: typeof ExecutionRunStatus.enum.failed; reason: string },
   ): Promise<void> {
+    await this.sealRunLogs(runId);
     const now = new Date();
     const failed = outcome.status === ExecutionRunStatus.enum.failed;
     const row = await this.db
@@ -3844,6 +4016,7 @@ export class ExecutionTracker {
    * to `cancelled` and fires the status-change forward so Platform projects it.
    */
   async cancelHeldRun(runId: string, reason: string): Promise<void> {
+    await this.sealRunLogs(runId);
     const now = new Date();
     const row = await this.db
       .updateTable('execution_runs')
@@ -3901,6 +4074,7 @@ export class ExecutionTracker {
    * Returns whether a row was cancelled.
    */
   async cancelJoblessRun(runId: string, reason: string): Promise<boolean> {
+    await this.sealRunLogs(runId);
     const now = new Date();
     const row = await this.db
       .updateTable('execution_runs')
@@ -3960,6 +4134,7 @@ export class ExecutionTracker {
    * 5 min.
    */
   async failRun(runId: string, reason: string, initFailure?: InitFailure): Promise<void> {
+    await this.sealRunLogs(runId);
     const now = new Date();
 
     const run = this.runs.get(runId);
@@ -4109,8 +4284,9 @@ export class ExecutionTracker {
 
     if (TERMINAL_JOB_STATES.has(state)) {
       values.completed_at = now;
-      if (data?.exitCode !== undefined) {
-        values.exit_code = Number(data.exitCode);
+      const exitCode = stepExitCode(data);
+      if (exitCode !== undefined) {
+        values.exit_code = exitCode;
       }
       if (data?.durationMs !== undefined) {
         values.duration_ms = Number(data.durationMs);
@@ -4386,8 +4562,8 @@ export class ExecutionTracker {
    * cannot disagree. `getJobName` is `undefined` between dispatch and
    * `addJobsToRun`, which would put an early chunk under `job-{jobId}` while the
    * reader keys on `job-{realName}`, silently losing lines. Order: in-memory,
-   * then `dispatch_queue.job_name` (as `recoverJobFromDispatchQueue` trusts),
-   * then `jobId` for a genuinely unknown job.
+   * then `dispatch_queue.job_name` (as `recoverJobFromDb` trusts after the
+   * job's own row), then `jobId` for a genuinely unknown job.
    */
   async resolveJobName(runId: string, jobId: string): Promise<string> {
     const cached = this.runs.get(runId)?.jobs.get(jobId)?.name;
@@ -4412,7 +4588,7 @@ export class ExecutionTracker {
   registerJobName(runId: string, jobId: string, jobName: string, workflowName?: string): void {
     const run = this.runs.get(runId);
     if (!run || run.jobs.has(jobId)) return;
-    // Same shape as recoverJobFromDispatchQueue; the workflow names the row the
+    // Same shape as recoverJobFromDb; the workflow names the row the
     // worker's first status update creates.
     run.jobs.set(jobId, {
       name: jobName,
@@ -5019,6 +5195,19 @@ export class ExecutionTracker {
   }
 
   /**
+   * {@link completeRunIfAllJobsTerminal} for a caller that settled a job row
+   * itself: the unroutable probe and the queue-expiry sweep. While this
+   * coordinator holds the run open for jobs still to register, the rows can read
+   * "all terminal" before those jobs exist: a precursor's terminal row lands
+   * while the job that waits on it has no row yet. So the run is left to the
+   * holder, whose last {@link releasePendingJobsHold} finalizes it.
+   */
+  async completeRunUnlessRegistering(runId: string): Promise<void> {
+    if ((this.runs.get(runId)?.pendingJobRegistrations ?? 0) > 0) return;
+    await this.completeRunIfAllJobsTerminal(runId);
+  }
+
+  /**
    * Path A helper: complete a locally tracked run from memory — terminal row,
    * Platform-forwarding and workflow-complete callbacks, pruning.
    *
@@ -5029,6 +5218,9 @@ export class ExecutionTracker {
   private async completeRunFromMemoryState(memRun: RunState, runId: string): Promise<void> {
     const overallStatus = this.computeRunStatus(memRun);
     memRun.completedAt = Date.now();
+    // After the claim: a normal-path finalize that starts during the seal sees
+    // `completedAt` and stands down, so the run fans out once.
+    await this.sealRunLogs(runId);
     const durationMs = memRun.completedAt - memRun.startedAt;
 
     const staleFailureReason =
@@ -5182,9 +5374,9 @@ export class ExecutionTracker {
 
   /**
    * Finish here a run another writer finished: mark it complete so no
-   * completion path re-enters it, shed its terminal-callback state, schedule
-   * the prune. No event, no row write. False when not held or already
-   * finishing.
+   * completion path re-enters it, shed its terminal-callback state, seal the
+   * step logs this coordinator still buffers for it, schedule the prune. No
+   * event, no row write. False when not held or already finishing.
    */
   private releaseRunFinishedElsewhere(runId: string): boolean {
     const run = this.runs.get(runId);
@@ -5194,6 +5386,14 @@ export class ExecutionTracker {
     // and clear the durable window.
     run.pendingJobRegistrations = 0;
     this.onRunTerminalCleanup?.(runId);
+    // A job its agent reported here is already sealed; this catches a job an
+    // orchestrator-side writer ended while its logs still arrived here.
+    runDetached(
+      logger,
+      'Step log seal of a run finished elsewhere',
+      () => this.sealRunLogs(runId),
+      { runId },
+    );
     this.scheduleRunPrune(runId);
     logger.info('Run finished by another coordinator; releasing in-memory state', { runId });
     return true;
@@ -5246,6 +5446,10 @@ export class ExecutionTracker {
       : hasCancelled
         ? ExecutionRunStatus.enum.cancelled
         : ExecutionRunStatus.enum.success;
+
+    // Before the run-row read the write is conditioned on, so the seal does not
+    // widen the window between that read and the write.
+    await this.sealRunLogs(runId);
 
     // Optimistic concurrency: the run must still be non-terminal.
     const dbRun = await this.db

@@ -156,8 +156,6 @@ Step source locations enable GitHub Check annotations that link failures directl
 3. **Orchestrator:** Extracts source locations from lock file during webhook processing, stores in `SourceLocationStore`
 4. **Annotations:** On job failure, `buildAnnotations()` creates annotation objects with file paths and line numbers
 
-Users must recompile their workflows (schema version 2+) to get source location data in their lock files.
-
 ## Details URL contract
 
 Every check run carries a `details_url` pointing at a dashboard route the reader can click straight from the GitHub UI. The URL uses an opaque public alias for the org, not the canonical internal org identifier:
@@ -166,7 +164,7 @@ Every check run carries a `details_url` pointing at a dashboard route the reader
 https://<dashboard-host>/r/orgs/oal_<12-char>/runs/<run-uuid>
 ```
 
-- `oal_<12-char>` is a server-generated random alias (16 chars total, ~71 bits of entropy) stored alongside every org. It is **never** derived from the org's display name, and **never** the same string as the canonical org ID, which carries a different `org_` prefix and is only used inside the authenticated system.
+- `oal_<12-char>` is a server-generated random alias (16 chars total, 72 bits of entropy) stored alongside every org. It is **never** derived from the org's display name, and **never** the same string as the canonical org ID, which carries a different `org_` prefix and is only used inside the authenticated system.
 - The `/r/orgs/:alias/*` resolver authenticates the visitor, verifies org membership, and redirects to the canonical dashboard run-detail page. Unauthenticated visitors hit the OIDC login flow and land at the run detail after sign-in. Unknown aliases and non-members get the same uniform 404 — the resolver does not double as an org existence oracle.
 - The orchestrator caches its org's public alias on connect and emits the alias-bearing `details_url` on every `checks.create()` and `checks.update()`. Workflow, setup and job check runs of one run all link to the run page.
 - The dashboard base is `KICI_DASHBOARD_URL` when the orchestrator sets it (an empty value counts as unset); otherwise it is the `dashboardUrl` the Platform sends on `auth.success`. The hosted Platform sends the address of its dashboard.

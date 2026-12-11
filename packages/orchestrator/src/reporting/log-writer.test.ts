@@ -126,6 +126,11 @@ describe('LogWriter', () => {
   });
 
   describe('drain', () => {
+    const appendTwoSteps = async (): Promise<void> => {
+      await writer.appendChunk('run-1', 'job-a', 0, ['l1'], Date.now());
+      await writer.appendChunk('run-1', 'job-a', 1, ['l2'], Date.now());
+    };
+
     it('awaits an in-flight append before resolving', async () => {
       // An append that resolves only on release. `appendChunk` is fire-and-forget (as the
       // agent WS handler calls it), so its write is still pending when drain() runs.
@@ -152,7 +157,7 @@ describe('LogWriter', () => {
       });
 
       // drain() must still be pending: the append has not been released.
-      await Promise.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
       expect(drained).toBe(false);
       expect(appendCompleted).toBe(false);
 
@@ -194,8 +199,7 @@ describe('LogWriter', () => {
         },
       );
 
-      await writer.appendChunk('run-1', 'job-a', 0, ['l1'], Date.now());
-      await writer.appendChunk('run-1', 'job-a', 1, ['l2'], Date.now());
+      await appendTwoSteps();
       await writer.drain('run-1');
 
       const step0 = 'executions/run-1/job-job-a/step-0.log';
@@ -219,6 +223,162 @@ describe('LogWriter', () => {
       expect((mockStorage.storage.finalize as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
         callsAfterFirst,
       );
+    });
+
+    it('finalizes the paths of a run in parallel', async () => {
+      const releases: Array<() => void> = [];
+      (mockStorage.storage.finalize as ReturnType<typeof vi.fn>).mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            releases.push(resolve);
+          }),
+      );
+      await appendTwoSteps();
+      await writer.appendChunk('run-1', 'job-b', 0, ['l3'], Date.now());
+
+      const drained = writer.drain('run-1');
+      // fails-when: drain awaits each finalize before it starts the next, so a run with many
+      // steps spends one object-store round trip per step before its terminal status.
+      await vi.waitFor(() => expect(releases).toHaveLength(3));
+      releases.forEach((release) => release());
+      await drained;
+    });
+
+    it('finalizes every other path when one finalize rejects', async () => {
+      (mockStorage.storage.finalize as ReturnType<typeof vi.fn>).mockImplementation(
+        async (p: string) => {
+          if (p.endsWith('step-0.log')) throw new Error('PutObject failed');
+          mockStorage.finalized.push(p);
+        },
+      );
+      await appendTwoSteps();
+
+      await expect(writer.drain('run-1')).resolves.toBeUndefined();
+      expect(mockStorage.finalized).toEqual(['executions/run-1/job-job-a/step-1.log']);
+    });
+  });
+
+  describe('drainJob', () => {
+    const flushIo = () => new Promise((resolve) => setImmediate(resolve));
+
+    /** Hold the next `appendStreaming`; `release` lets it land. */
+    function holdNextAppend() {
+      const gate = { release: () => {} };
+      (mockStorage.storage.appendStreaming as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            gate.release = resolve;
+          }),
+      );
+      return gate;
+    }
+
+    it('awaits the pending appends of the job, then finalizes only its paths', async () => {
+      await writer.appendChunk('run-1', 'job-a', 0, ['a0'], Date.now(), 'id-a');
+      await writer.appendChunk('run-1', 'job-b', 0, ['b0'], Date.now(), 'id-b');
+      const append = holdNextAppend();
+      // The job's last chunk is still in flight when its terminal status arrives.
+      void writer.appendChunk('run-1', 'job-a', 1, ['a1'], Date.now(), 'id-a');
+
+      let drained = false;
+      const drainJob = writer.drainJob('run-1', 'id-a', 'job-a').then(() => {
+        drained = true;
+      });
+      await flushIo();
+      // fails-when: the job seal runs before its last append lands, so that chunk's
+      // segment is never sealed.
+      expect(drained).toBe(false);
+      expect(mockStorage.finalized).toEqual([]);
+
+      append.release();
+      await drainJob;
+      expect(mockStorage.finalized.sort()).toEqual([
+        'executions/run-1/job-job-a/step-0.log',
+        'executions/run-1/job-job-a/step-1.log',
+      ]);
+    });
+
+    it('awaits a chunk whose job name is still being resolved', async () => {
+      let resolveName: (name: string) => void = () => {};
+      const name = new Promise<string>((resolve) => {
+        resolveName = resolve;
+      });
+      const write = name.then((jobName) =>
+        writer.appendChunk('run-1', jobName, 0, ['last setup line'], Date.now(), 'id-a'),
+      );
+      writer.trackPending('run-1', 'id-a', write);
+
+      let drained = false;
+      const drainJob = writer.drainJob('run-1', 'id-a', 'job-a').then(() => {
+        drained = true;
+      });
+      await flushIo();
+      // fails-when: the job seal skips a chunk tracked by job id before its path exists.
+      expect(drained).toBe(false);
+
+      resolveName('job-a');
+      await drainJob;
+      expect(mockStorage.finalized).toEqual(['executions/run-1/job-job-a/step-0.log']);
+    });
+
+    it('seals a job with no logs without waiting on a sibling in-flight append', async () => {
+      const siblingAppend = holdNextAppend();
+      void writer.appendChunk('run-1', 'job-b', 0, ['b0'], Date.now(), 'id-b');
+
+      let drained = false;
+      const drainJob = writer.drainJob('run-1', 'id-a', 'job-a').then(() => {
+        drained = true;
+      });
+      await flushIo();
+      // fails-when: the job seal waits for every append of the run, so a skip cascade of N
+      // jobs under the run lock waits N times on the sibling's object-store round trip.
+      expect(drained).toBe(true);
+      expect(mockStorage.finalized).toEqual([]);
+
+      siblingAppend.release();
+      await drainJob;
+      // breaks-if-wrong: the sibling's own seal still waits for its append.
+      let siblingDrained = false;
+      const siblingHeld = holdNextAppend();
+      void writer.appendChunk('run-1', 'job-b', 1, ['b1'], Date.now(), 'id-b');
+      const siblingDrain = writer.drainJob('run-1', 'id-b', 'job-b').then(() => {
+        siblingDrained = true;
+      });
+      await flushIo();
+      expect(siblingDrained).toBe(false);
+      siblingHeld.release();
+      await siblingDrain;
+      expect(mockStorage.finalized.sort()).toEqual([
+        'executions/run-1/job-job-b/step-0.log',
+        'executions/run-1/job-job-b/step-1.log',
+      ]);
+    });
+
+    it('leaves the other jobs to the run drain, which does not finalize the job again', async () => {
+      await writer.appendChunk('run-1', 'job-a', 0, ['a0'], Date.now());
+      await writer.appendChunk('run-1', 'job-b', 0, ['b0'], Date.now());
+
+      await writer.drainJob('run-1', 'id-a', 'job-a');
+      expect(mockStorage.finalized).toEqual(['executions/run-1/job-job-a/step-0.log']);
+
+      await writer.drain('run-1');
+      // breaks-if-wrong: the run drain must still seal the job that had no job drain.
+      expect(mockStorage.finalized).toEqual([
+        'executions/run-1/job-job-a/step-0.log',
+        'executions/run-1/job-job-b/step-0.log',
+      ]);
+    });
+
+    it('seals a path again when the job writes to it after its drain', async () => {
+      await writer.appendChunk('run-1', 'job-a', 0, ['attempt 1'], Date.now());
+      await writer.drainJob('run-1', 'id-a', 'job-a');
+      await writer.appendChunk('run-1', 'job-a', 0, ['attempt 2'], Date.now());
+
+      await writer.drain('run-1');
+      expect(mockStorage.finalized).toEqual([
+        'executions/run-1/job-job-a/step-0.log',
+        'executions/run-1/job-job-a/step-0.log',
+      ]);
     });
   });
 });

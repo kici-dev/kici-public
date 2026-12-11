@@ -174,6 +174,9 @@ export async function convertManifestCode(
 /** What an App-authenticated call needs: the App id, its key and its server. */
 type GithubAppAuth = Pick<GitHubAppConfig, 'appId' | 'privateKey' | 'githubUrl'>;
 
+/** A client authenticated as the App itself (see `createSignedAppOctokit`). */
+export type GithubAppClient = Pick<Octokit, 'request'>;
+
 /** What `GET /app` says about the App: identity plus its grant. */
 export interface GithubAppIdentity {
   name: string;
@@ -195,11 +198,9 @@ export interface GithubAppIdentity {
  * `GET /app` returns, which is what keeps the dashboard name fresh.
  */
 export async function fetchGithubAppIdentity(
-  creds: GithubAppAuth,
-  deps: { appOctokit?: Pick<Octokit, 'request'> } = {},
+  appOctokit: GithubAppClient,
 ): Promise<GithubAppIdentity> {
-  const octokit = deps.appOctokit ?? createAppOctokit(creds);
-  const { data } = await octokit.request('GET /app');
+  const { data } = await appOctokit.request('GET /app');
   const d = data as {
     name: string;
     slug: string;
@@ -223,13 +224,11 @@ const INSTALLATIONS_PAGE_SIZE = 100;
 
 /** Every installation of the App (`GET /app/installations`, all pages), as the App. */
 export async function listGithubAppInstallations(
-  creds: GithubAppAuth,
-  deps: { appOctokit?: Pick<Octokit, 'request'> } = {},
+  appOctokit: GithubAppClient,
 ): Promise<GithubAppInstallationGrant[]> {
-  const octokit = deps.appOctokit ?? createAppOctokit(creds);
   const grants: GithubAppInstallationGrant[] = [];
   for (let page = 1; ; page++) {
-    const { data } = await octokit.request('GET /app/installations', {
+    const { data } = await appOctokit.request('GET /app/installations', {
       per_page: INSTALLATIONS_PAGE_SIZE,
       page,
     });

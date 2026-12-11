@@ -338,31 +338,33 @@ describe('computeChangedFiles', () => {
 });
 
 describe('buildAuthCtx', () => {
-  it('no auth → empty args, no env, no cleanup', async () => {
+  it('no auth → no env, no cleanup', async () => {
     const ctx = await buildAuthCtx(undefined);
-    expect(ctx.args).toEqual([]);
     expect(ctx.env).toBeUndefined();
     expect(ctx.cleanup).toBeUndefined();
   });
 
-  it('basic auth → http.extraHeader flag (base64 of user:secret)', async () => {
+  it('basic auth → an http.extraHeader that git reads from the env (base64 of user:secret)', async () => {
     const ctx = await buildAuthCtx({ kind: 'basic', user: 'x-access-token', secret: 'tok123' });
     const expected = Buffer.from('x-access-token:tok123').toString('base64');
-    expect(ctx.args).toEqual(['-c', `http.extraHeader=Authorization: Basic ${expected}`]);
-    expect(ctx.env).toBeUndefined();
+    // fails-when: the header rides a `-c` flag in the argv instead of the env
+    const seen = execFileSync('git', ['-C', dir, 'config', '--get', 'http.extraHeader'], {
+      encoding: 'utf8',
+      env: ctx.env,
+    }).trim();
+    expect(seen).toBe(`Authorization: Basic ${expected}`);
   });
 
   it('basic auth defaults the username to x-access-token', async () => {
     const ctx = await buildAuthCtx({ kind: 'basic', secret: 'tok' });
     const expected = Buffer.from('x-access-token:tok').toString('base64');
-    expect(ctx.args[1]).toBe(`http.extraHeader=Authorization: Basic ${expected}`);
+    expect(Object.values(ctx.env ?? {})).toContain(`Authorization: Basic ${expected}`);
   });
 
   it('ssh auth → GIT_SSH_COMMAND env + a cleanup that removes the temp key', async () => {
     const key = '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n';
     const ctx = await buildAuthCtx({ kind: 'ssh', secret: key });
     try {
-      expect(ctx.args).toEqual([]);
       expect(ctx.env?.GIT_SSH_COMMAND).toMatch(/^ssh /);
       expect(typeof ctx.cleanup).toBe('function');
     } finally {

@@ -39,6 +39,7 @@ import {
   LogStream,
   reservedEventNamePrefix,
   ScaleDownReason,
+  StepApprovalOutcome,
 } from '@kici-dev/engine';
 import type { RateLimiterConfig, AttestationVerifyStatus } from '@kici-dev/engine';
 import { provenanceStorageKey } from '@kici-dev/engine/provenance/bundle';
@@ -392,7 +393,7 @@ export interface AgentWsHandlerDeps {
    * ownership DB fallback would otherwise drain without the chunk, leaving its
    * segment never sealed.
    */
-  trackLogChunk?: (runId: string, pending: Promise<unknown>) => void;
+  trackLogChunk?: (runId: string, jobId: string, pending: Promise<unknown>) => void;
   /** Optional callback when agent sends step status updates. */
   onStepStatus?: (
     agentId: string,
@@ -644,7 +645,7 @@ export interface AgentWsHandlerDeps {
       timeoutSeconds?: number;
       payload?: { summaryMarkdown: string; drift: unknown };
     },
-  ) => Promise<{ outcome: 'approved' | 'rejected' | 'expired'; reason?: string }>;
+  ) => Promise<{ outcome: StepApprovalOutcome; reason?: string }>;
   /**
    * Optional callback on WS close, after the dispatcher's cleanup. The
    * concurrency pipeline drops the agent's queued waiters and `cancelQueued`s
@@ -806,7 +807,7 @@ function acceptLogChunk(
   })();
   // fails-when: a drain that starts during the ownership lookup seals the run
   // without this chunk
-  deps.trackLogChunk?.(chunk.runId, handled);
+  deps.trackLogChunk?.(chunk.runId, chunk.jobId, handled);
   return handled;
 }
 
@@ -2012,7 +2013,7 @@ export function createAgentWsHandler(deps: AgentWsHandlerDeps): AgentWsEvents {
               runId,
               jobId,
               stepIndex,
-              outcome: 'rejected',
+              outcome: StepApprovalOutcome.enum.rejected,
               reason: 'Approvals not available on this orchestrator',
             });
             break;
@@ -2057,7 +2058,7 @@ export function createAgentWsHandler(deps: AgentWsHandlerDeps): AgentWsEvents {
                 runId,
                 jobId,
                 stepIndex,
-                outcome: 'rejected',
+                outcome: StepApprovalOutcome.enum.rejected,
                 reason: AgentWsInternalFailure.approvalFailed,
               });
             },

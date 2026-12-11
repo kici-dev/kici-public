@@ -60,6 +60,12 @@ export const DEFERRED_INDEXES: ReadonlyArray<DeferredIndex> = [
             ON public.held_runs USING btree (status, created_at)`,
   },
   {
+    // The dispatch gate reads the holds of one job of one run before every dispatch.
+    name: 'held_runs_run_id_job_id_idx',
+    sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS held_runs_run_id_job_id_idx
+            ON public.held_runs USING btree (run_id, job_id)`,
+  },
+  {
     // Serves a WRITE, not a scan. Without it, every run DELETE makes PostgreSQL check the
     // self-referencing `parent_run_id` FK with a sequential scan per deleted row: a 5,000-row
     // batch is 5,000 full scans, which the serving pool's 30s statement_timeout cancels, so run

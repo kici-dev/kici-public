@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { buildNeedsContext } from './needs-context.js';
+import { buildNeedsContext, type SingleNeedEntry } from './needs-context.js';
 
+// Outputs keyed by step name, as the agent reports them and the orchestrator
+// stores them.
 const snapshot = {
   jobs: {
-    discover: { targets: ['a', 'b'] },
-    'scan-a': { findings: 1 },
-    'scan-b': { findings: 2 },
+    discover: { emit: { targets: ['a', 'b'] } },
+    'scan-a': { scan: { findings: 1 } },
+    'scan-b': { scan: { findings: 2 } },
   },
   groups: { 'scan-shards': ['scan-a', 'scan-b'] },
   statuses: {
@@ -18,20 +20,23 @@ const snapshot = {
 describe('buildNeedsContext', () => {
   it('resolves a single-job need as { result, status }', () => {
     const needs = buildNeedsContext(snapshot, ['discover']);
-    const entry = needs.discover as { result: { targets: string[] }; status: string };
-    expect(entry.result.targets).toEqual(['a', 'b']);
+    const entry = needs.discover as SingleNeedEntry<{ emit: { targets: string[] } }>;
+    expect(entry.result.emit.targets).toEqual(['a', 'b']);
     expect(entry.status).toBe('success');
+    // fails-when: the builder flattens the step level, so a field read off
+    // `result` directly resolves.
+    expect('targets' in entry.result).toBe(false);
   });
 
   it('resolves a group need as an ordered array of { name, result, status }', () => {
     const needs = buildNeedsContext(snapshot, [{ group: 'scan-shards' }]);
     const arr = needs['scan-shards'] as Array<{
       name: string;
-      result: { findings: number };
+      result: { scan: { findings: number } };
       status: string;
     }>;
     expect(arr.map((e) => e.name)).toEqual(['scan-a', 'scan-b']);
-    expect(arr.map((e) => e.result.findings)).toEqual([1, 2]);
+    expect(arr.map((e) => e.result.scan.findings)).toEqual([1, 2]);
     expect(arr.map((e) => e.status)).toEqual(['success', 'failed']);
   });
 

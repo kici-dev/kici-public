@@ -49,7 +49,7 @@ export default workflow('deploy', {
       onFailure: async (ctx) => {
         console.log(`Deploy failed at step: ${ctx.outcome.failedStep}`);
       },
-      gracePeriod: 60, // 60 seconds before SIGKILL on cancel
+      gracePeriod: 20, // seconds the cancel hooks get before the agent kills the job
     }),
   ],
 });
@@ -137,6 +137,14 @@ job('deploy', {
 });
 ```
 
+### The grace period of a cancel
+
+A graceful cancel gives the job a grace period. The running step stops, and the cancel hooks run, inside that period. When the period expires, the agent kills the job, and a hook that is still running stops at that point. So on a cancel, a hook ends at its own timeout or at the end of the grace period, whichever comes first.
+
+Set the grace period per job with `gracePeriod`, in seconds. A bare-metal or Firecracker agent uses the lower of `gracePeriod` and 30 seconds, and 30 seconds when the job sets none. A container job always gets 10 seconds. See [Cancel behavior](../operator/cancel-behavior.md#grace-period).
+
+On a bare-metal agent, when the grace period expires before the cancel hooks finish, the agent runs the job-level `onFailure` and `cleanup` hooks after the job ends. It runs them in the job's work directory, outside the job. Their steps and logs do not appear in the run.
+
 ## Hook execution order
 
 Hooks execute inside-out on cancellation (like stack unwinding):
@@ -149,7 +157,7 @@ On success: step afterStep (after each step), then job onSuccess + cleanup, then
 
 On failure: job onFailure + cleanup, then workflow onFailure + cleanup.
 
-**cleanup always runs** -- regardless of whether the outcome was success, failure, or cancel.
+**cleanup always runs** -- regardless of whether the outcome was success, failure, or cancel. The one exception is a force cancel, which runs no hook.
 
 ## Hooks are observers
 
@@ -225,7 +233,7 @@ If a hook throws an error or times out:
 - The job status changes to `failed` with a compound reason (e.g., "cancelled (onCancel hook failed: Connection timeout)")
 - Remaining hooks for that level are skipped
 - The failure is visible in the dashboard as a failed hook step
-- Force cancel kills running hooks immediately via SIGKILL
+- Force cancel kills running hooks immediately via SIGKILL, and no hook runs after it
 
 This behavior is consistent across all hook types.
 

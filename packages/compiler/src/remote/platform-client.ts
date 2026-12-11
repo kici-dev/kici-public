@@ -14,6 +14,7 @@ import {
   TEST_RUN_LOG_CURSOR_START,
   type CheckMode,
   type HostTargetSelector,
+  type TestTriggerStatus,
 } from '@kici-dev/engine';
 
 export class AuthenticationError extends Error {
@@ -223,7 +224,7 @@ export interface PlatformTriggerResponse {
   runId: string;
   /** One entry per matched workflow; absent from an orchestrator that predates it. */
   runs?: TriggeredRun[];
-  status: 'accepted' | 'rejected';
+  status: TestTriggerStatus;
   reason?: string;
   jobIds?: string[];
   /** User-visible warnings on acceptance (e.g. skipped non-test bound contexts). */

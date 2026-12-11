@@ -53,12 +53,17 @@ export class UniversalGitWebhookNormalizer implements WebhookNormalizer {
   /**
    * Most universal-git forges send one of the following (in priority order).
    * Returning null lets the pipeline fall back to request-level dedup.
+   *
+   * GitLab's id is `Idempotency-Key`, which stays the same across the retries
+   * of one delivery. `X-Gitlab-Event-UUID` is not used: a webhook that an
+   * earlier webhook triggered carries the same value, so two different events
+   * would share an id. The Platform relay reads the same headers.
    */
   extractDeliveryId(headers: Record<string, string>): string | null {
     return (
       headers['x-gitea-delivery'] ??
       headers['x-gogs-delivery'] ??
-      headers['x-gitlab-event-uuid'] ??
+      (headers['x-gitlab-event'] !== undefined ? headers['idempotency-key'] : undefined) ??
       headers['x-github-delivery'] ??
       headers['x-delivery-id'] ??
       headers['x-request-id'] ??

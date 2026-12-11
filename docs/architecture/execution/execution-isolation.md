@@ -133,13 +133,15 @@ Agent                          Runner
 Agent                          Runner
   |                              |
   |---- abort ----------------→|  (IPC message, force: false)
-  |---- SIGTERM --------------→|  (sent with the abort)
-  |                              |-- run cancel hooks, shut down
-  |   ... grace period ...       |  (default 30s)
+  |---- SIGTERM --------------→|  (sent with the abort; not under bwrap or on Windows)
+  |                              |-- stop the step, run cancel hooks, shut down
+  |   ... grace period ...       |  (job gracePeriod, capped at 30s; default 30s)
   |---- SIGKILL --------------→|  (if still running)
 ```
 
-A forced cancel (`job.cancel` with `force: true`, or a second cancel while the first is still in its grace period) skips the grace period: the agent sends `abort` with `force: true` and SIGKILL at once, and no hook runs. A runner that leads its own process group has the whole group killed, so a daemon a step started in the background dies with it.
+Under bwrap the spawned child is `bwrap` itself. SIGTERM would kill it, and `--die-with-parent` would then SIGKILL the runner before its hooks run, so the agent sends only the `abort` message. On Windows `kill('SIGTERM')` is a hard kill, so the agent sends only the `abort` message there too. A repeated graceful cancel keeps the running grace period.
+
+A forced cancel (`job.cancel` with `force: true`) skips the grace period: the agent sends `abort` with `force: true` and SIGKILL at once, and no hook runs. A runner that leads its own process group has the whole group killed, so a daemon a step started in the background dies with it.
 
 ## Environment sanitization
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { HeldRunSummary } from '@kici-dev/engine';
+import { TestTriggerStatus, type HeldRunSummary } from '@kici-dev/engine';
 import { createDirectTransport, createPlatformTransport } from './run-transport.js';
 import type { PlatformRunClient } from './platform-client.js';
 import type { DirectRunClient, DirectWhoami } from './direct-client.js';
@@ -30,7 +30,7 @@ function platformClient() {
       publicKey: 'p',
       expiresIn: 1,
     })),
-    trigger: vi.fn(async () => ({ runId: 'r', status: 'accepted' })),
+    trigger: vi.fn(async () => ({ runId: 'r', status: TestTriggerStatus.enum.accepted })),
     runStatus: vi.fn(async () => ({ runId: 'r', status: 'running', jobs: [], done: false })),
     runLogs: vi.fn(async () => ({ lines: [], nextCursor: 0, done: false })),
     cancel: vi.fn(async () => ({ cancelled: true })),

@@ -59,14 +59,9 @@ export class FirecrackerSandbox implements ExecutionSandbox {
     return this.runner.result;
   }
 
-  /**
-   * Sends the abort IPC message and SIGTERM at once, then SIGKILL after the
-   * grace period (30s by default).
-   */
-  async abort(): Promise<void> {
-    if (this.runner) {
-      await this.runner.abort();
-    }
+  /** Graceful cancel within the job's `gracePeriod` (capped at 30s), or SIGKILL with `force`. */
+  async abort(opts: { force?: boolean } = {}): Promise<void> {
+    await this.runner?.abort(opts);
   }
 
   /** Kills the child if still running; the scaler backend shuts the VM down. */

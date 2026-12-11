@@ -7,7 +7,9 @@ This document describes the operator-facing configuration and monitoring aspects
 
 ## Grace period
 
-The grace period is the time between sending SIGTERM and sending SIGKILL to a running step when a job is cancelled.
+The grace period is the time a graceful cancel gives a job before the agent kills it. The agent tells the runner to stop, and the running step stops. Then the cancel hooks run. All of this happens inside the grace period. When the grace period expires, the agent sends SIGKILL, and a hook that is still running stops too.
+
+On a bare-metal agent without bwrap, and on a Firecracker agent, the agent also sends SIGTERM to the runner when the cancel starts. Under bwrap and on Windows, the agent sends only the stop message, because there SIGTERM would kill the runner before its hooks run.
 
 | Setting                | Default | Scope     | Description                                   |
 | ---------------------- | ------- | --------- | --------------------------------------------- |
@@ -41,7 +43,7 @@ Both values are hardcoded. On a fork-based backend, the effective grace period f
 
 ## Hook timeout
 
-After the step exits (via SIGTERM/SIGKILL or normal completion), lifecycle hooks run. Each hook has a timeout:
+After the step exits, lifecycle hooks run. Each hook has a timeout. On a cancel, the grace period also bounds the hooks, so a cancel hook ends at its timeout or at the end of the grace period, whichever comes first.
 
 | Setting       | Default   | Scope    | Description                                |
 | ------------- | --------- | -------- | ------------------------------------------ |
@@ -59,22 +61,24 @@ cleanup: {
 
 ## Total cancel time
 
-The maximum time a cancel operation can take is:
+The grace period bounds the whole graceful cancel on the agent, cancel hooks included:
 
 ```
-total_cancel_time = gracePeriod + hookTimeout
+total_cancel_time = effective grace period
 ```
 
-With defaults: 30s + 5min = 5 minutes 30 seconds maximum.
+The effective grace period is at most 30 seconds on a bare-metal or Firecracker agent, and 10 seconds for a container job.
 
-Operators should account for this when setting stale detection timeouts. A job in `cancelling` state for longer than `total_cancel_time` is stuck.
+On a bare-metal agent, the grace period can expire before the cancel hooks finish. The agent then reports the job cancelled. After that, it runs the job-level `onFailure` and `cleanup` hooks in the job's preserved work directory, outside the job. `KICI_AGENT_BETWEEN_JOBS_RESET_TIMEOUT_MS` (default 60 seconds) bounds that run. This run happens after the job status is reported, so it does not keep the job in `cancelling`.
+
+A job in `cancelling` state for longer than `total_cancel_time` plus the time for the agent to report the status is stuck.
 
 ## Force cancel
 
 Force cancel bypasses the grace period and all hooks:
 
 1. SIGKILL sent immediately to the running step process
-2. All hooks (onCancel, cleanup, onSuccess, onFailure) are skipped
+2. All hooks (onCancel, cleanup, onSuccess, onFailure) are skipped. A bare-metal agent also skips the run of the declared `onFailure` and `cleanup` hooks after the job ends. It still stops the processes the job left and deletes the job's work directory.
 3. If hooks are currently running (during a graceful cancel), they are killed via SIGKILL
 4. The job transitions directly to `cancelled`
 
@@ -188,4 +192,4 @@ long as the run itself is retained.
 
 ---
 
-_Source: `packages/agent/src/execution/job-runner.ts`, `packages/orchestrator/src/reporting/execution-tracker.ts`_
+_Source: `packages/agent/src/execution/job-runner.ts`, `packages/agent/src/execution/sandbox/fork-runner.ts`, `packages/agent/src/execution/between-jobs-controller.ts`, `packages/orchestrator/src/reporting/execution-tracker.ts`_

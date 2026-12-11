@@ -233,6 +233,7 @@ export type {
   UpstreamSnapshot,
   NeedsContext,
   NeedEntry,
+  SingleNeedEntry,
   GroupNeedEntry,
   InvokeNeedEntry,
   InvokeResult,

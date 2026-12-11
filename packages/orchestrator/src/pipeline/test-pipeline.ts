@@ -45,6 +45,7 @@ import {
   changedFilesStatusSchema,
   matchAllWorkflows,
   createWorkflowDecision,
+  TestTriggerStatus,
 } from '@kici-dev/engine';
 import { agentLabelOf, stringifyActor, type ActorPrincipal } from '@kici-dev/engine';
 import { coerceDispatchInputs } from '@kici-dev/engine';
@@ -66,8 +67,6 @@ export interface TestTriggerInput {
   };
   /** Routing key for provider lookup and lock file fetch. */
   routingKey: string;
-  /** Uploaded tarball reference. */
-  uploadId?: string;
   /** The commit the uploaded overlay was built from, as its upload recorded it. */
   uploadSha?: string;
   /** Fixture secret context mappings `{ contextName: envName }`. */
@@ -122,7 +121,7 @@ interface TestTriggerResult {
   runId: string;
   /** One entry per run, each executing one matched workflow. Absent for a shared run. */
   runs?: TestTriggeredRun[];
-  status: 'accepted' | 'rejected';
+  status: TestTriggerStatus;
   reason?: string;
   jobIds: string[];
   /**
@@ -344,7 +343,6 @@ function buildExtraJobConfig(
   return {
     isTestRun: true,
     fixtureId: input.fixtureId,
-    ...(input.uploadId && { tarballUploadId: input.uploadId }),
     ...(input.resolvedOverlay && {
       tarballUrl: input.resolvedOverlay.tarballUrl,
       cliPublicKey: input.resolvedOverlay.cliPublicKey,
@@ -650,7 +648,12 @@ export async function processTestTrigger(
 
   const lockResult = await resolveLockFileForTest(input, deps, runId);
   if ('rejected' in lockResult) {
-    return { runId, status: 'rejected', reason: lockResult.rejected, jobIds: [] };
+    return {
+      runId,
+      status: TestTriggerStatus.enum.rejected,
+      reason: lockResult.rejected,
+      jobIds: [],
+    };
   }
   const { fullLockFile, bundle, repoIdentifier, provider: inlineProvider } = lockResult;
 
@@ -672,13 +675,18 @@ export async function processTestTrigger(
 
   const matchResult = selectMatchedDecisions(input, fullLockFile, simulatedEvent);
   if (!Array.isArray(matchResult)) {
-    return { runId, status: 'rejected', reason: matchResult.rejected, jobIds: [] };
+    return {
+      runId,
+      status: TestTriggerStatus.enum.rejected,
+      reason: matchResult.rejected,
+      jobIds: [],
+    };
   }
   const matchedDecisions = matchResult;
 
   const plan = planTestRuns(input, fullLockFile, matchedDecisions, runId);
   if (!Array.isArray(plan)) {
-    return { runId, status: 'rejected', reason: plan.rejected, jobIds: [] };
+    return { runId, status: TestTriggerStatus.enum.rejected, reason: plan.rejected, jobIds: [] };
   }
 
   // Resolve the tenant exactly as the webhook pipeline does (sources ->
@@ -690,12 +698,22 @@ export async function processTestTrigger(
   // The authoritative --input validation; a rejection dispatches no agent.
   const dispatchInputsResult = resolveDispatchInputs(input, fullLockFile, matchedDecisions);
   if ('rejected' in dispatchInputsResult) {
-    return { runId, status: 'rejected', reason: dispatchInputsResult.rejected, jobIds: [] };
+    return {
+      runId,
+      status: TestTriggerStatus.enum.rejected,
+      reason: dispatchInputsResult.rejected,
+      jobIds: [],
+    };
   }
 
   const namespacedResult = await resolveFixtureNamespacedSecrets(input, deps, resolvedOrgId);
   if ('rejected' in namespacedResult) {
-    return { runId, status: 'rejected', reason: namespacedResult.rejected, jobIds: [] };
+    return {
+      runId,
+      status: TestTriggerStatus.enum.rejected,
+      reason: namespacedResult.rejected,
+      jobIds: [],
+    };
   }
 
   for (const planned of plan) await storeFixturePayload(input, deps, planned.runId);
@@ -766,7 +784,7 @@ export async function processTestTrigger(
   if (jobIds.length === 0 && deferredJobCount === 0) {
     return {
       runId,
-      status: 'rejected',
+      status: TestTriggerStatus.enum.rejected,
       reason:
         'No jobs dispatched (all matched workflows had no static jobs or dispatch was rejected)',
       jobIds: [],
@@ -776,7 +794,7 @@ export async function processTestTrigger(
 
   return {
     runId,
-    status: 'accepted',
+    status: TestTriggerStatus.enum.accepted,
     jobIds,
     ...runsField,
     ...(warnings.length > 0 && { warnings }),

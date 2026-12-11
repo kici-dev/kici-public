@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { AccessLogSource, ActorType, OrchestratorMode } from '@kici-dev/engine';
+import { AccessLogSource, ActorType, OrchestratorMode, TestTriggerStatus } from '@kici-dev/engine';
 import type { AuthTokenInfo } from './admin-auth.js';
 import { RbacEnforcer } from '../secrets/rbac.js';
 import { UNSCOPED_REQUIRED_MESSAGE } from '../secrets/routing-key-scope.js';
@@ -86,7 +86,7 @@ beforeEach(() => {
   });
   vi.mocked(relay.handleTestTrigger)
     .mockReset()
-    .mockResolvedValue({ runId: 'run-1', status: 'accepted', jobIds: ['j1'] });
+    .mockResolvedValue({ runId: 'run-1', status: TestTriggerStatus.enum.accepted, jobIds: ['j1'] });
   vi.mocked(relay.handleTestRunStatus)
     .mockReset()
     .mockResolvedValue({ runId: 'run-1', status: 'running', jobs: [], done: false });
@@ -210,7 +210,7 @@ describe('POST /api/v1/test/trigger', () => {
   it('answers 422 with the payload when the run is rejected', async () => {
     vi.mocked(relay.handleTestTrigger).mockResolvedValue({
       runId: 'run-x',
-      status: 'rejected',
+      status: TestTriggerStatus.enum.rejected,
       reason: 'no workflow matched',
       jobIds: [],
     });

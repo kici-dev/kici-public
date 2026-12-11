@@ -1,6 +1,7 @@
 // execFileSync, not zx: zx's PowerShell quoting mangles Windows backslash paths.
 
 import { execFileSync } from 'node:child_process';
+import { basicAuthGitEnv } from './git-config-env.js';
 import { setupSshAuth, type SshAuthSetup } from './ssh-auth.js';
 
 /**
@@ -25,7 +26,7 @@ interface CloneOptions {
   /** Expected commit, verified after the clone. */
   sha: string;
   workDir: string;
-  /** Basic goes through `http.extraHeader`; SSH through `GIT_SSH_COMMAND` with a temp key. */
+  /** Basic goes through an `http.extraHeader` in the env; SSH through `GIT_SSH_COMMAND` with a temp key. */
   gitAuth?: GitAuth;
   /** 0 = full history (no --depth). Defaults to 1. */
   depth?: number;
@@ -58,8 +59,8 @@ export function configureCredentialHelper(workDir: string, helperPath: string): 
 }
 
 /**
- * execFileSync errors embed the full command line, which would leak the Base64
- * `http.extraHeader` token or the temp SSH key path into logs.
+ * execFileSync errors embed git's stderr, where ssh can name the temp SSH key
+ * path.
  */
 function sanitizeGitError(error: unknown): Error {
   if (!(error instanceof Error)) return new Error(String(error));
@@ -70,24 +71,11 @@ function sanitizeGitError(error: unknown): Error {
 
 function redactSensitive(input: string): string {
   return input
-    .replace(
-      /http\.extraHeader=Authorization: Basic \S+/g,
-      'http.extraHeader=Authorization: Basic [REDACTED]',
-    )
     .replace(/'[^']*kici-ssh-[^']*'/g, "'[REDACTED_SSH_PATH]'")
     .replace(/\S*kici-ssh-\S+/g, '[REDACTED_SSH_PATH]');
 }
 
-/** `-c http.extraHeader` for Basic auth; SSH auth rides GIT_SSH_COMMAND in the env instead. */
-function authConfigArgs(auth: GitAuth | undefined): string[] {
-  if (auth?.kind !== 'basic') return [];
-  // `x-access-token` is the GitHub App install-token username.
-  const user = auth.user ?? 'x-access-token';
-  const basic = Buffer.from(`${user}:${auth.secret}`).toString('base64');
-  return ['-c', `http.extraHeader=Authorization: Basic ${basic}`];
-}
-
-/** `git clone` argv after the auth `-c`: depth (0 = full history), tag policy, ref, URL, target. */
+/** `git clone` argv: depth (0 = full history), tag policy, ref, URL, target. */
 function buildCloneArgs(
   options: Pick<CloneOptions, 'repoUrl' | 'ref' | 'workDir' | 'depth' | 'fetchTags'>,
 ): string[] {
@@ -102,14 +90,13 @@ function buildCloneArgs(
 
 interface GitRun {
   workDir: string;
-  auth: GitAuth | undefined;
-  envOpts: { env?: Record<string, string> };
+  envOpts: { env?: NodeJS.ProcessEnv };
 }
 
-/** A network `git fetch` in the work dir, with the clone's auth and a redacted error. */
+/** A network `git fetch` in the work dir, with the clone's auth env and a redacted error. */
 function authFetch(run: GitRun, fetchArgs: string[]): void {
   try {
-    execFileSync('git', ['-C', run.workDir, ...authConfigArgs(run.auth), 'fetch', ...fetchArgs], {
+    execFileSync('git', ['-C', run.workDir, 'fetch', ...fetchArgs], {
       stdio: 'pipe',
       timeout: 120_000,
       ...run.envOpts,
@@ -162,8 +149,8 @@ function checkoutExpectedSha(run: GitRun, sha: string, depth: number): void {
 
 /**
  * Clone at a ref (shallow by default), then verify HEAD is the expected SHA to prevent
- * wrong-ref execution. `-c http.extraHeader` keeps a token out of the URL
- * (`git remote -v`, logs).
+ * wrong-ref execution. The Basic token rides the env, out of the URL
+ * (`git remote -v`, logs) and the argv.
  *
  * @throws Error if clone fails or SHA does not match
  */
@@ -216,21 +203,22 @@ export async function gitClone(options: CloneOptions): Promise<void> {
       needsCustomEnv = true;
     }
 
-    const env: Record<string, string> | undefined = needsCustomEnv
-      ? ({ ...process.env, ...envEntries } as Record<string, string>)
+    let env: NodeJS.ProcessEnv | undefined = needsCustomEnv
+      ? { ...process.env, ...envEntries }
       : undefined;
+    if (auth?.kind === 'basic') {
+      // `x-access-token` is the GitHub App install-token username.
+      env = basicAuthGitEnv(env ?? process.env, auth.user ?? 'x-access-token', auth.secret);
+    }
 
-    const args = [
-      ...authConfigArgs(auth),
-      ...buildCloneArgs({ repoUrl, ref, workDir, depth, fetchTags }),
-    ];
+    const args = buildCloneArgs({ repoUrl, ref, workDir, depth, fetchTags });
     try {
       execFileSync('git', args, { stdio: 'pipe', timeout: 120_000, ...(env && { env }) });
     } catch (err) {
       throw sanitizeGitError(err);
     }
 
-    const run: GitRun = { workDir, auth, envOpts: env ? { env } : {} };
+    const run: GitRun = { workDir, envOpts: env ? { env } : {} };
 
     // A shallow clone follows only the tags inside its history; fetch every tag
     // at the same depth. A full clone already holds them.

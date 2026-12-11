@@ -28,7 +28,7 @@
 import { gzipSync } from 'node:zlib';
 import { createLogger, encodeKeySegment, sha256, toErrorMessage } from '@kici-dev/shared';
 import { EventLogStatus, PayloadOmittedReason, EventLogSource } from '@kici-dev/engine';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { Database, NewEventLogRow } from '../db/types.js';
 import type { LogStorage } from '../reporting/log-storage.js';
 import type { ClusterSettingsReader } from '../cluster/cluster-settings-reader.js';
@@ -234,9 +234,13 @@ export class EventLogWriter {
           // Update the OUTCOME fields only. Body-derived fields
           // (payload_key, payload_omitted, payload_size_bytes, payload_hash)
           // are NOT overwritten — they belong to the first delivery's body.
-          // routing_key / event / action / source / provider are also
-          // body-derived and immutable for the same delivery_id.
+          // routing_key / action / source / provider are also body-derived
+          // and immutable for the same delivery_id. `event` is too, except on
+          // a shed breadcrumb: the shed runs before verification resolves the
+          // source's event, so the breadcrumb holds the Platform's event and
+          // the replay's resolved event replaces it.
           return conflict.doUpdateSet({
+            event: sql<string>`CASE WHEN event_log.status = ${EventLogStatus.enum.shed} THEN excluded.event ELSE event_log.event END`,
             status: row.status,
             run_id: row.run_id,
             matched_count: row.matched_count,

@@ -151,13 +151,13 @@ Two further sentinels, `__workflow_modification__` and `__unknown_contributor__`
 
 ### States
 
-| State      | Description                                     |
-| ---------- | ----------------------------------------------- |
-| `pending`  | Awaiting reviewer approval or timer expiry      |
-| `approved` | Reviewer approved; job proceeds to dispatch     |
-| `rejected` | Reviewer rejected; job is cancelled             |
-| `expired`  | Hold expiry timeout reached; run fails          |
-| `released` | Workflow-scope wait timer elapsed; run proceeds |
+| State      | Description                                                                           |
+| ---------- | ------------------------------------------------------------------------------------- |
+| `pending`  | Awaiting reviewer approval or timer expiry                                            |
+| `approved` | Reviewer approved; job proceeds to dispatch                                           |
+| `rejected` | Reviewer rejected; the held job fails (a workflow-scope hold cancels the run)         |
+| `expired`  | Hold expiry timeout reached; the held job fails (a workflow-scope hold fails the run) |
+| `released` | Wait timer elapsed; the held job or run proceeds                                      |
 
 ### Expiry and cleanup
 
@@ -165,8 +165,8 @@ Two further sentinels, `__workflow_modification__` and `__unknown_contributor__`
 - A context whose `hold_expiry_seconds` is cleared (`NULL`) uses that same 3600-second default — as does a context that never set one, since the column carries no default of its own
 - Clear a context's hold expiry with an empty value: `kici-admin context set-policy --org <id> --env <name> --hold-expiry ""`
 - A hold expiry of `0` is rejected. It would place the hold's deadline at the instant the hold is created, so the stale detector expires it before a reviewer can act — failing the run the hold existed to gate
-- The stale run detector (Sub-scan E) periodically calls `heldRunStore.expireOverdue()` to transition expired pending holds to `expired` status
-- An expired hold fails its run with an `Approval expired` reason
+- On each scan, the stale run detector (Sub-scan E) calls `heldRunStore.expireOverdue()`. It flips each overdue pending hold to `expired` and acts only on the holds it flipped, so a hold a reviewer decided in the meantime keeps that decision
+- An expired job hold fails its job with an `Approval expired` reason, and the run fails when its other jobs end. An expired workflow hold fails the run
 
 ### Approval flow
 

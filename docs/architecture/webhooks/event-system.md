@@ -152,9 +152,9 @@ Workflow A emits event X (chainDepth: 0)
 
 ### Rate limiting
 
-A sliding-window rate limiter tracks events per event name per minute. The window is 60 seconds. When the count for an event name exceeds the configured limit (default: 100/min), excess events are rejected with a `retryAfterMs` hint.
+A sliding-window rate limiter tracks user events per source routing key and event name (key `<sourceRoutingKey>:<eventName>`). The window is 60 seconds. When the count for a key exceeds the limit (default: 100/min), excess events are rejected with a `retryAfterMs` hint. The `event_router_rate_limit_per_workflow_per_minute` cluster setting overrides the default on a live cluster. System events (`__`-prefixed) are exempt.
 
-**Note:** Despite the config field being named `rateLimitPerWorkflowPerMinute`, the rate limiter is keyed by **event name**, not workflow name. This is a naming inconsistency in the config interface.
+**Note:** Despite the config field being named `rateLimitPerWorkflowPerMinute`, the rate limiter is keyed by **source routing key and event name**, not workflow name. This is a naming inconsistency in the config interface.
 
 ## Trust store
 
@@ -272,7 +272,7 @@ Only the current Raft leader evaluates cron schedules. This prevents duplicate f
 Every 30 seconds (configurable via `evaluationIntervalMs`, default: 30,000ms), the leader:
 
 1. Queries the registration index for workflows with `schedule` triggers via `getCronSchedules()`
-2. For each schedule, parses the cron expression with `croner`
+2. For each schedule, parses the cron expression
 3. Computes the most recent past scheduled time via `cron.previousRuns(1)`
 4. Compares against the last-fired cache (backed by `cron_last_fired` table)
 5. If the schedule is due and has not been recently fired, emits a `__schedule_fire` event through the event router

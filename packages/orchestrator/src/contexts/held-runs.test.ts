@@ -752,26 +752,23 @@ describe('HeldRunStore', () => {
   });
 
   describe('expireOverdue', () => {
-    it('should update overdue pending runs to expired and return count', async () => {
-      const { db, mocks } = createMockDb({
-        updateResult: { numUpdatedRows: 3n },
-      });
+    it('should update overdue pending runs to expired and return the rows it flipped', async () => {
+      const flipped = [makeHeldRunRow({ status: 'expired' })];
+      const { db, mocks } = createMockDb({ updatedRows: flipped });
       const store = new HeldRunStore(db);
 
       const result = await store.expireOverdue();
 
       expect(mocks.updateTable).toHaveBeenCalledWith('held_runs');
-      expect(result).toBe(3);
+      expect(result).toEqual(flipped);
     });
 
-    it('should return 0 when no overdue runs', async () => {
-      const { db } = createMockDb({
-        updateResult: { numUpdatedRows: 0n },
-      });
+    it('should return no rows when no overdue runs', async () => {
+      const { db } = createMockDb({ updatedRows: [] });
       const store = new HeldRunStore(db);
 
       const result = await store.expireOverdue();
-      expect(result).toBe(0);
+      expect(result).toEqual([]);
     });
   });
 

@@ -410,7 +410,7 @@ Synopsis: `kici-admin held-run list [options]`
 
 ### `kici-admin held-run reject`
 
-Reject a held run, cancelling the element it was holding
+Reject a held run. A job hold fails its job; a workflow hold cancels the run. Step holds are refused
 
 Synopsis: `kici-admin held-run reject [options]`
 
@@ -473,7 +473,7 @@ Synopsis: `kici-admin org-settings allow-http-npm <value> [options]`
 
 ### `kici-admin org-settings allow-untrusted-dockerfile-builds`
 
-Permit an untrusted ref (fork PR) to build a job's container image from a Dockerfile. Default false. The build is NOT sandboxed — it runs arbitrary RUN commands on the agent host's container daemon.
+Permit an untrusted ref to build a job's container image from a Dockerfile. Examples of an untrusted ref: a fork pull request, a pull request from a source other than a GitHub App, an internally-triggered run without a trusted emitter. Default false. The build is NOT sandboxed — it runs arbitrary RUN commands on the agent host's container daemon.
 
 Synopsis: `kici-admin org-settings allow-untrusted-dockerfile-builds <value> [options]`
 

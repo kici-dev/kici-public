@@ -31,11 +31,55 @@ describe('Job<TOutputs> — merged-steps inference', () => {
     void j.result.other;
   });
 
-  it('infers a flat output shape for the run: shorthand', () => {
-    const flat = job('flat', { runsOn: 'kici:os:linux', run: async () => ({ url: 'x' }) });
-    expectTypeOf(flat.result.url).toEqualTypeOf<string>();
-    // @ts-expect-error — the run shorthand is flat; there is no step nesting
-    void flat.result.nope;
+  it('keys the run: shorthand outputs under step-1, as the runtime does', () => {
+    const short = job('short', { runsOn: 'kici:os:linux', run: async () => ({ url: 'x' }) });
+    expectTypeOf(short.result['step-1'].url).toEqualTypeOf<string>();
+    // @ts-expect-error — `nope` is not an output of the run function
+    void short.result['step-1'].nope;
+  });
+
+  it('keeps the deprecated flat read of an object result compiling', () => {
+    const short = job('short', { runsOn: 'kici:os:linux', run: async () => ({ url: 'x' }) });
+    expectTypeOf(short.result.url).toEqualTypeOf<string>();
+    // @ts-expect-error — `nope` is not an output of the run function
+    void short.result.nope;
+
+    const maybe = job('maybe', {
+      runsOn: 'kici:os:linux',
+      run: async () => (Math.random() > 0.5 ? { url: 'x' } : undefined),
+    });
+    expectTypeOf(maybe.result['step-1']).toEqualTypeOf<{ url: string } | undefined>();
+    expectTypeOf(maybe.result.url).toEqualTypeOf<string>();
+  });
+
+  it('keeps the deprecated flat read of a non-object result compiling', () => {
+    const text = job('text', { runsOn: 'kici:os:linux', run: async () => 'x' });
+    expectTypeOf(text.result['step-1']).toEqualTypeOf<string>();
+    expectTypeOf(text.result.length).toEqualTypeOf<number>();
+    const annotated: Job<string> = text;
+    void annotated;
+  });
+
+  it('keeps an object run: shorthand job assignable to its old flat Job type', () => {
+    const short = job('short', { runsOn: 'kici:os:linux', run: async () => ({ url: 'x' }) });
+    const annotated: Job<{ url: string }> = short;
+    void annotated;
+  });
+
+  it('keeps an any-returning run: shorthand fully loose', () => {
+    const loose = job('loose', {
+      runsOn: 'kici:os:linux',
+      run: async () => JSON.parse('{}'),
+    });
+    expectTypeOf(loose).toEqualTypeOf<Job<any, 'loose'>>();
+    job('down', {
+      runsOn: 'kici:os:linux',
+      needs: [loose],
+      run: async (ctx) => {
+        expectTypeOf(ctx.needs.loose.result.field).toBeAny();
+        expectTypeOf(ctx.jobOutputs(loose)).toBeAny();
+      },
+    });
   });
 
   it('honours an explicit output-type override for a dynamically-shaped job', () => {
@@ -103,9 +147,9 @@ describe('Job<void> — void run-shorthand assignability', () => {
   });
 
   it('leaves a value-returning run job untouched (regression guard)', () => {
-    const flat = job('flat', { runsOn: 'kici:os:linux', run: async () => ({ url: 'x' }) });
-    expectTypeOf(flat.result.url).toEqualTypeOf<string>();
-    expectTypeOf(flat).toMatchTypeOf<JobOrFactory>();
+    const short = job('short', { runsOn: 'kici:os:linux', run: async () => ({ url: 'x' }) });
+    expectTypeOf(short.result['step-1'].url).toEqualTypeOf<string>();
+    expectTypeOf(short).toMatchTypeOf<JobOrFactory>();
   });
 });
 

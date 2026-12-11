@@ -39,6 +39,7 @@ function makeDeps(over: Partial<AdminRouteDeps>): AdminRouteDeps {
 
 const release = {
   onJobRelease: vi.fn(async (_s: ReleaseSignal) => {}),
+  onJobReject: vi.fn(async () => {}),
 };
 
 const accessLog = { record: vi.fn(async () => {}) } as unknown as AccessLogWriter;

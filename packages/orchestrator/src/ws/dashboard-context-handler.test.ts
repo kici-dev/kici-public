@@ -5,10 +5,12 @@ import type { DashboardPlatformToOrchMessage } from '@kici-dev/engine';
 import {
   ContextDeleteErrorCode,
   AccessLogOutcome,
+  HoldScope,
   HoldType,
   stringifyActor,
   type ActorPrincipal,
 } from '@kici-dev/engine';
+import { jobHoldRejectedReason } from '../approvals/apply-decision.js';
 import { ContextDeleteBlockedError } from '../contexts/context-store.js';
 import { invalidateDashboardWritePolicyCache } from '../policy/dashboard-write-policy.js';
 import { loadRoutableStores } from '../secrets/scope-routing.js';
@@ -41,6 +43,7 @@ function mockApprovals() {
     } as any,
     teamMembershipLookup: () => new Set<string>(),
     resumeJob: vi.fn().mockResolvedValue(undefined),
+    rejectJob: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -664,6 +667,28 @@ describe('DashboardContextHandler', () => {
       const resp = deps.sent[0] as any;
       expect(resp.type).toBe('dashboard.held-runs.approve.response');
       expect(resp.error).toBeUndefined();
+    });
+
+    it('fails the gated job of a rejected job-scoped hold through rejectJob', async () => {
+      deps.approvals.store.recordAndReject = vi.fn().mockResolvedValue(undefined);
+
+      await handler.handleMessage({
+        type: 'dashboard.held-runs.reject',
+        requestId: 'req-h2',
+        actor: { type: 'user', sub: 'kc-approver' },
+        heldRunId: 'held-1',
+        reason: 'wrong branch',
+      } as DashboardPlatformToOrchMessage);
+
+      expect((deps.sent[0] as any).type).toBe('dashboard.held-runs.reject.response');
+      // fails-when: the handler routes a job hold to a run-level path, or drops the reason
+      // the job's error carries.
+      await vi.waitFor(() =>
+        expect(deps.approvals.rejectJob).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'held-1', hold_scope: HoldScope.enum.job }),
+          jobHoldRejectedReason('wrong branch'),
+        ),
+      );
     });
   });
 
@@ -1536,6 +1561,7 @@ describe('DashboardContextHandler held-runs list hold types', () => {
           store: store as any,
           teamMembershipLookup: () => new Set<string>(),
           resumeJob: vi.fn().mockResolvedValue(undefined),
+          rejectJob: vi.fn().mockResolvedValue(undefined),
         },
       } as unknown as DashboardContextHandlerDeps;
       invalidateDashboardWritePolicyCache();
@@ -1652,6 +1678,7 @@ describe('DashboardContextHandler held-runs list hold types', () => {
           store: store as any,
           teamMembershipLookup: () => new Set<string>(),
           resumeJob,
+          rejectJob: vi.fn().mockResolvedValue(undefined),
         },
       } as unknown as DashboardContextHandlerDeps;
       invalidateDashboardWritePolicyCache();

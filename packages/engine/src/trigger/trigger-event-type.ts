@@ -6,6 +6,8 @@
  * Record<TriggerEventType, ...> (e.g. the dashboard icon map) until it is added.
  */
 
+import { z } from 'zod';
+
 export const TRIGGER_EVENT_TYPES = [
   'pull_request',
   'push',
@@ -35,6 +37,8 @@ export const TRIGGER_EVENT_TYPES = [
 ] as const;
 
 export type TriggerEventType = (typeof TRIGGER_EVENT_TYPES)[number];
+
+export const TriggerEventTypeSchema = z.enum(TRIGGER_EVENT_TYPES);
 
 export const TRIGGER_EVENT_META: Record<TriggerEventType, { label: string }> = {
   pull_request: { label: 'Pull request' },

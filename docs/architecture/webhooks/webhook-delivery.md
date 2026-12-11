@@ -111,7 +111,7 @@ written to again.
 
 ### Step 3: Orchestrator processes webhook
 
-The orchestrator reassembles the body from the chunked stream and asks its ingest admission controller for a slot. Admission runs before signature verification, so it needs only the Platform-established routing key. A granted delivery is then verified locally via `verifyInboundWebhook()` (`packages/orchestrator/src/webhook/verify-inbound.ts`), ACKed upstream with the verdict, and on `accepted` run through the provider-agnostic processing pipeline:
+The orchestrator reassembles the body from the chunked stream and asks its ingest admission controller for a slot. Admission runs before signature verification, so it needs only the Platform-established routing key. A granted delivery is then verified locally via `verifyInboundWebhook()` (`packages/orchestrator/src/webhook/verify-inbound.ts`), ACKed upstream with the verdict, and on `accepted` run through the provider-agnostic processing pipeline. A generic delivery first passes its source's gate, the same one the orchestrator's direct generic route runs. The gate stops a delivery whose idempotency key the source saw inside its dedup window. It also stops a delivery whose event is outside the source's `allowedEvents`. A stopped live delivery writes no event-log row. A stopped overflow replay replaces the delivery's `shed` row: a duplicate records `duplicate`, and a filtered delivery records `received` with the filter's reason in `error_message`. The ACK is already `accepted` at that point, so the sender gets 200, as on the direct route.
 
 1. **Dedup:** Check dual-layer dedup cache (in-memory + DB) by delivery ID
 2. **Provider lookup:** Get the provider bundle from the ProviderRegistry using `getByRoutingKey()` (exact match first; a key with no bundle of its own falls back only to its provider type's default bundle, such as `generic:default`, never to another source's)
@@ -142,7 +142,7 @@ For each matched workflow, the orchestrator:
 4. Sends a `job.dispatch` message to a matching agent via WebSocket, including `sourceTarUrl`/`sourceTarDigest` and `depsUrl`/`depsHash` if the respective caches hit
 5. Tracks the job in the queue and marks the agent slot as occupied
 
-If no agent with matching labels is connected, the job is queued and dispatched when a matching agent connects.
+If no agent with matching labels is connected, the job is queued and dispatched when a matching agent connects. A job that nothing can ever run fails instead; see [No agent with matching labels](#no-agent-with-matching-labels-step-4).
 
 > Source: `packages/orchestrator/src/pipeline/process-webhook.ts`, `packages/orchestrator/src/agent/dispatcher.ts`
 
@@ -364,7 +364,14 @@ Buffering is bounded per org and globally (item + byte budgets and a hard cap). 
 
 **Trigger:** A workflow matched and jobs need to be dispatched, but no agent with the required `runsOn` labels is currently connected.
 
-**Result:** The job is **queued** in the orchestrator's job queue. It is dispatched automatically when an agent with matching labels connects and has available capacity.
+**Result:** The job is **queued** in the orchestrator's job queue. It is dispatched automatically when an agent with matching labels connects and has available capacity. A scaler whose label set matches the job can spawn that agent.
+
+The job does not wait forever:
+
+- **Nothing in the fleet can run it.** When neither a connected agent nor a scaler backend can serve the `runsOn` labels, the orchestrator records the reason on the job at once. If the job stays unmatched for the whole unroutable grace window (`KICI_UNROUTABLE_GRACE_MS`, default 2 minutes), the orchestrator fails it as `unroutable`, and the run fails.
+- **The queue window expires.** A job still queued at the queue timeout (`KICI_QUEUE_TIMEOUT_MS`, default 1 hour) settles `unroutable` when nothing can serve its labels, and `timed_out_stale` otherwise.
+
+An init job that a job with a dynamic field waits on settles the same way, and the waiting job then fails with the init job's message. See [what happens when no match is found](../../operator/orchestrator/auto-scaler/operations.md#what-happens-when-no-match-is-found) and [jobs nothing in the fleet can run](../../operator/orchestrator/cluster-settings.md#jobs-nothing-in-the-fleet-can-run).
 
 ### Agent disconnect during execution (Step 5)
 

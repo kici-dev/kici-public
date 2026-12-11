@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '@kici-dev/core';
+import { TestTriggerStatus } from '@kici-dev/engine';
 import {
   runRemoteCommand,
   buildTargetSelector,
@@ -293,7 +294,10 @@ describe('kici run command', () => {
       expiresIn: 3600,
     });
 
-    mockClient.trigger.mockResolvedValue({ runId: 'run-123', status: 'accepted' });
+    mockClient.trigger.mockResolvedValue({
+      runId: 'run-123',
+      status: TestTriggerStatus.enum.accepted,
+    });
 
     mockClient.runLogs.mockResolvedValue({ lines: ['hello'], nextCursor: 1, done: true });
     mockClient.runStatus.mockResolvedValue({
@@ -553,7 +557,11 @@ describe('kici run command', () => {
         ],
         [
           'a rejected trigger',
-          () => mockClient.trigger.mockResolvedValue({ runId: 'r', status: 'rejected' }),
+          () =>
+            mockClient.trigger.mockResolvedValue({
+              runId: 'r',
+              status: TestTriggerStatus.enum.rejected,
+            }),
           { wait: false },
           false,
         ],
@@ -599,7 +607,7 @@ describe('kici run command', () => {
       filterFixtures.mockReturnValue([fixture]);
       mockClient.trigger.mockResolvedValueOnce({
         runId: 'run-123',
-        status: 'accepted',
+        status: TestTriggerStatus.enum.accepted,
         warnings: [
           "bound environment(s) 'production' are unavailable for this test run and were skipped; running with no environment variables",
         ],
@@ -920,7 +928,7 @@ describe('kici run command', () => {
     it('reports a direct run the orchestrator rejects instead of polling it', async () => {
       mockClient.trigger.mockResolvedValueOnce({
         runId: 'run-x',
-        status: 'rejected',
+        status: TestTriggerStatus.enum.rejected,
         reason: "Workflow 'ci' not found in lock file",
       });
 
@@ -984,7 +992,7 @@ describe('kici run command', () => {
         publicKey: Buffer.from('k').toString('base64'),
         expiresIn: 1,
       });
-      mockDirect.trigger.mockResolvedValue({ runId: 'r', status: 'accepted' });
+      mockDirect.trigger.mockResolvedValue({ runId: 'r', status: TestTriggerStatus.enum.accepted });
 
       await runRemoteCommand('push-main', {
         kiciDir: '.kici',
@@ -1083,7 +1091,10 @@ describe('kici run command', () => {
         publicKey: Buffer.from('orchpub').toString('base64'),
         expiresIn: 3600,
       });
-      mockDirect.trigger.mockResolvedValue({ runId: 'run-d', status: 'accepted' });
+      mockDirect.trigger.mockResolvedValue({
+        runId: 'run-d',
+        status: TestTriggerStatus.enum.accepted,
+      });
       mockDirect.runLogs.mockResolvedValue({ lines: ['x'], nextCursor: 1, done: true });
       mockDirect.runStatus.mockResolvedValue({
         runId: 'run-d',
@@ -1474,7 +1485,7 @@ describe('kici run command', () => {
           { runId: 'run-a', workflowName: 'wf-a', jobIds: ['ja'] },
           { runId: 'run-b', workflowName: 'wf-b', jobIds: ['jb'] },
         ],
-        status: 'accepted',
+        status: TestTriggerStatus.enum.accepted,
       });
       mockClient.runLogs.mockImplementation(async (_org: string, runId: string) => ({
         lines: [`line of ${runId}`],
@@ -1590,7 +1601,10 @@ describe('kici run command', () => {
 
     it("prints each failed job's error block with only that job's lines", async () => {
       const { formatErrorHighlight } = await import('../remote/output/summary.js');
-      mockClient.trigger.mockResolvedValue({ runId: 'run-a', status: 'accepted' });
+      mockClient.trigger.mockResolvedValue({
+        runId: 'run-a',
+        status: TestTriggerStatus.enum.accepted,
+      });
       mockClient.runLogs.mockResolvedValue({
         lines: ['lint says no', 'build log', 'test says no'],
         lineJobNames: ['lint', 'build', 'test'],
@@ -1624,7 +1638,10 @@ describe('kici run command', () => {
 
     it('falls back to one block of the run tail when the line job names do not line up', async () => {
       const { formatErrorHighlight } = await import('../remote/output/summary.js');
-      mockClient.trigger.mockResolvedValue({ runId: 'run-a', status: 'accepted' });
+      mockClient.trigger.mockResolvedValue({
+        runId: 'run-a',
+        status: TestTriggerStatus.enum.accepted,
+      });
       mockClient.runLogs.mockResolvedValue({
         lines: ['one', 'two'],
         lineJobNames: ['lint'],

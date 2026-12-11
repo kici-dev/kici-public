@@ -3324,7 +3324,7 @@ describe('createAgentWsHandler', () => {
         agentAuthMode: 'none',
         ownershipTracker: tracker,
         onLogChunk: (_agentId, chunk) => sink(chunk),
-        trackLogChunk: (runId, pending) => logWriter.trackPending(runId, pending),
+        trackLogChunk: (runId, jobId, pending) => logWriter.trackPending(runId, jobId, pending),
       });
       const ws = mockWs();
       handler.onOpen!(new Event('open'), ws as any);

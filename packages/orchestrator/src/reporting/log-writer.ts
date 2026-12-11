@@ -4,7 +4,7 @@
  * Writes use `appendStreaming`: the filesystem backend appends immediately (no buffering); the
  * S3 backend buffers per step key and seals immutable append-only segments. `drain(runId)`
  * awaits in-flight appends, then finalizes each step path so the S3 tail segment is sealed
- * before a reader declares the stream complete.
+ * before a reader declares the stream complete; `drainJob` does the same for one job.
  */
 
 import type { LogStorage } from './log-storage.js';
@@ -15,6 +15,13 @@ import type { ObserverRegistry } from '../ws/observer-registry.js';
 import { runDetached } from '../helpers/run-detached.js';
 
 const logger = createLogger({ prefix: 'log-writer' });
+
+/**
+ * The pending-append key of a chunk. A chunk names its job by id when its ingress knows it,
+ * and by name otherwise (a line the dispatcher writes for a job).
+ */
+const jobIdKey = (jobId: string): string => `id:${jobId}`;
+const jobNameKey = (jobName: string): string => `name:${jobName}`;
 
 interface LogWriterDeps {
   logStorage: LogStorage;
@@ -29,14 +36,18 @@ export class LogWriter {
   private readonly observerRegistry?: ObserverRegistry;
   private readonly isTestRun?: (runId: string) => boolean;
   /**
-   * In-flight appends per runId. The agent WS handler calls `appendChunk` fire-and-forget, so a
-   * run can turn terminal while its final chunk's append is pending. `drain(runId)` lets a reader
-   * (the test-run logs cursor endpoint) wait for them; otherwise `done` can be `true` before the
-   * last log line is on disk, dropping it from a blocking `kici run remote` follow.
+   * In-flight appends per runId, by job key. The agent WS handler calls `appendChunk`
+   * fire-and-forget, so a run can turn terminal while its final chunk's append is pending.
+   * `drain(runId)` lets a reader (the test-run logs cursor endpoint) wait for them; otherwise
+   * `done` can be `true` before the last log line is on disk, dropping it from a blocking
+   * `kici run remote` follow. `drainJob` waits only for the appends of its own job.
    */
-  private readonly pendingAppends = new Map<string, Set<Promise<void>>>();
-  /** Paths written per run; `drain(runId)` finalizes each (a no-op on the filesystem backend). */
-  private readonly runPaths = new Map<string, Set<string>>();
+  private readonly pendingAppends = new Map<string, Map<string, Set<Promise<void>>>>();
+  /**
+   * Paths written per run, by job name. `drain` and `drainJob` finalize them (a no-op on the
+   * filesystem backend) and forget them.
+   */
+  private readonly runPaths = new Map<string, Map<string, Set<string>>>();
 
   constructor(deps: LogWriterDeps) {
     this.logStorage = deps.logStorage;
@@ -51,25 +62,56 @@ export class LogWriter {
    * emits no further chunks, so the call-time snapshot is complete.
    */
   async drain(runId: string): Promise<void> {
-    // 1) Appends before finalize, so the tail seal includes the last in-flight chunk.
-    const pending = this.pendingAppends.get(runId);
-    if (pending && pending.size > 0) await Promise.allSettled([...pending]);
+    const pending = [...(this.pendingAppends.get(runId)?.values() ?? [])].flatMap((set) => [
+      ...set,
+    ]);
+    // Appends before finalize, so the tail seal includes the last in-flight chunk.
+    if (pending.length > 0) await Promise.allSettled(pending);
+    const jobs = this.runPaths.get(runId);
+    if (!jobs) return;
+    await this.finalizeJobPaths(runId, [...jobs.keys()]);
+  }
 
-    // 2) Seal each path's buffered tail segment (S3); a no-op on FS.
-    const paths = this.runPaths.get(runId);
-    if (paths) {
-      for (const path of paths) {
-        try {
-          await this.logStorage.finalize(path);
-        } catch (err) {
-          logger.error('Failed to finalize log path', {
-            path,
-            error: toErrorMessage(err),
-          });
-        }
-      }
-      this.runPaths.delete(runId);
+  /**
+   * {@link drain} for one job of the run: await the appends of that job, then seal the paths
+   * of `jobName` only. A coordinator calls it before it records the job's terminal status, so
+   * a sibling coordinator that finalizes the run reads the job's last lines. A job with no
+   * pending append and no path returns at once.
+   */
+  async drainJob(runId: string, jobId: string, jobName: string): Promise<void> {
+    const runPending = this.pendingAppends.get(runId);
+    const pending = [jobIdKey(jobId), jobNameKey(jobName)].flatMap((key) => [
+      ...(runPending?.get(key) ?? []),
+    ]);
+    if (pending.length > 0) await Promise.allSettled(pending);
+    if (!this.runPaths.get(runId)?.has(jobName)) return;
+    await this.finalizeJobPaths(runId, [jobName]);
+  }
+
+  /**
+   * Seal and forget the buffered tail segment of every path of `jobNames`, in parallel. The
+   * object store serializes the operations of each path, so paths do not contend.
+   */
+  private async finalizeJobPaths(runId: string, jobNames: string[]): Promise<void> {
+    const jobs = this.runPaths.get(runId);
+    if (!jobs) return;
+    const paths: string[] = [];
+    for (const jobName of jobNames) {
+      const jobPaths = jobs.get(jobName);
+      if (!jobPaths) continue;
+      paths.push(...jobPaths);
+      jobs.delete(jobName);
     }
+    if (jobs.size === 0) this.runPaths.delete(runId);
+    const results = await Promise.allSettled(paths.map((path) => this.logStorage.finalize(path)));
+    results.forEach((result, i) => {
+      if (result.status === 'rejected') {
+        logger.error('Failed to finalize log path', {
+          path: paths[i],
+          error: toErrorMessage(result.reason),
+        });
+      }
+    });
   }
 
   /**
@@ -97,10 +139,15 @@ export class LogWriter {
     if (lines.length === 0) return;
 
     const path = stepLogPath(runId, jobName, stepIndex);
-    let paths = this.runPaths.get(runId);
+    let jobs = this.runPaths.get(runId);
+    if (!jobs) {
+      jobs = new Map();
+      this.runPaths.set(runId, jobs);
+    }
+    let paths = jobs.get(jobName);
     if (!paths) {
       paths = new Set();
-      this.runPaths.set(runId, paths);
+      jobs.set(jobName, paths);
     }
     paths.add(path);
     const isoTimestamp = new Date(timestamp).toISOString();
@@ -146,13 +193,14 @@ export class LogWriter {
       }
     })();
 
-    this.trackPending(runId, appendPromise);
+    this.track(runId, jobId ? jobIdKey(jobId) : jobNameKey(jobName), appendPromise);
 
     await appendPromise;
   }
 
   /**
-   * Make {@link drain} for `runId` wait for `pending` as it waits for an append.
+   * Make {@link drain} for `runId`, and {@link drainJob} for `jobId`, wait for `pending` as they
+   * wait for an append.
    *
    * For a caller with work left before {@link appendChunk} — resolving the job name that names
    * the storage key. Otherwise a run completing mid-resolve is drained first, the append lands
@@ -160,26 +208,37 @@ export class LogWriter {
    * job whose setup fails sends its last setup lines right before its terminal status: exactly
    * that window.
    */
-  trackPending(runId: string, pending: Promise<unknown>): void {
+  trackPending(runId: string, jobId: string, pending: Promise<unknown>): void {
+    this.track(runId, jobIdKey(jobId), pending);
+  }
+
+  private track(runId: string, key: string, pending: Promise<unknown>): void {
     const tracked = pending.then(
       () => undefined,
       () => undefined,
     );
     let runPending = this.pendingAppends.get(runId);
     if (!runPending) {
-      runPending = new Set();
+      runPending = new Map();
       this.pendingAppends.set(runId, runPending);
     }
-    runPending.add(tracked);
+    let keyPending = runPending.get(key);
+    if (!keyPending) {
+      keyPending = new Set();
+      runPending.set(key, keyPending);
+    }
+    keyPending.add(tracked);
     runDetached(
       logger,
       'Pending append cleanup',
       () =>
         tracked.then(() => {
-          const set = this.pendingAppends.get(runId);
-          if (!set) return;
+          const byKey = this.pendingAppends.get(runId);
+          const set = byKey?.get(key);
+          if (!byKey || !set) return;
           set.delete(tracked);
-          if (set.size === 0) this.pendingAppends.delete(runId);
+          if (set.size === 0) byKey.delete(key);
+          if (byKey.size === 0) this.pendingAppends.delete(runId);
         }),
       { runId },
     );

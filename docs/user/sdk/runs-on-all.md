@@ -202,18 +202,30 @@ of a flat outputs object — keyed by hostname, with a per-host summary:
 ```typescript
 import { isHostJobOutputs } from '@kici-dev/sdk';
 
+const kernel = job('kernel', {
+  runsOnAll: 'role:web',
+  run: async (ctx) => {
+    const { stdout } = await ctx.$`uname -r`;
+    return { version: stdout.trim() };
+  },
+});
+
 const report = job('report', {
   runsOn: 'role:control',
-  needs: [patch],
+  needs: [kernel],
   run: async (ctx) => {
-    const outputs = ctx.jobOutputs(patch);
+    const outputs = ctx.jobOutputs(kernel);
     if (isHostJobOutputs(outputs)) {
       ctx.log.info(`succeeded: ${outputs.summary.succeededHosts.join(', ')}`);
       ctx.log.info(`failed: ${outputs.summary.failedHosts.join(', ')}`);
-      // Per-host outputs, keyed by hostname:
-      const version = outputs.byHost['web-01']?.version;
-      // Array view of one output key across every host:
-      const allVersions = outputs.summary.outputs.version;
+      // Per-host outputs, keyed by hostname, then by step name. A `run`
+      // shorthand job's only step is `step-1`:
+      const version = outputs.byHost['web-01']?.['step-1']?.version;
+      // Array view of one step's outputs across every host. The summary is
+      // untyped (`unknown[]`), so cast each entry to the step's output shape:
+      const allVersions = outputs.summary.outputs['step-1']?.map(
+        (o) => (o as { version: string }).version,
+      );
     }
   },
 });

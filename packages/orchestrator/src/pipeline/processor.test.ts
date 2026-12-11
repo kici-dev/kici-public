@@ -51,8 +51,8 @@ import {
   isEvalGatePending,
   clearEvalGatesForRun,
   extractDefaultBranch,
-  hasPendingHold,
-  PENDING_HOLD_READ_ATTEMPTS,
+  blockingHoldStatus,
+  HOLD_GATE_READ_ATTEMPTS,
   summarizeDecision,
   DECISION_TRACE_MAX_CHECKS,
   capDecisionSummaries,
@@ -3978,7 +3978,7 @@ describe('processWebhook — context integration', () => {
       listPending: vi.fn().mockResolvedValue([]),
       listAll: vi.fn().mockResolvedValue([]),
       getByRunAndJob: vi.fn().mockResolvedValue(null),
-      expireOverdue: vi.fn().mockResolvedValue(0),
+      expireOverdue: vi.fn().mockResolvedValue([]),
     };
   }
 
@@ -5118,6 +5118,9 @@ describe('PendingJobContext DB persistence', () => {
       insertInto: vi.fn().mockImplementation((table: string) => ({
         values: vi.fn().mockImplementation((vals: Record<string, unknown>) => {
           insertedRows.push({ ...vals, _table: table });
+          if (table === 'pending_job_contexts') {
+            pendingDbRows.set(`${String(vals.run_id)}:${String(vals.job_name)}`, vals);
+          }
           return {
             onConflict: vi.fn().mockReturnValue({ execute: mockExecute }),
             execute: mockExecute,
@@ -5234,6 +5237,20 @@ describe('PendingJobContext DB persistence', () => {
       ['run_id', 'run-123'],
       ['job_name', 'job-a'],
     ]);
+  });
+
+  it('consumePendingJobContext loses the claim when another peer already took the row', async () => {
+    // Every peer caches all rows at startup, so a cache hit is not a claim.
+    const mockDb = createMockDbForPendingContexts();
+    await storePendingJobContext(mockDb as any, 'run-123', 'job-a', sampleCtx);
+    expect(await consumePendingJobContext(mockDb as any, 'run-123', 'job-a')).toEqual(sampleCtx);
+
+    await storePendingJobContext(mockDb as any, 'run-123', 'job-b', sampleCtx);
+    const peerDb = createMockDbForPendingContexts();
+    // fails-when: the cached entry is returned without the DB claim, so both peers dispatch.
+    expect(await consumePendingJobContext(peerDb as any, 'run-123', 'job-b')).toBeUndefined();
+    // The lost claim drops the stale cache entry too.
+    expect(await consumePendingJobContext(undefined, 'run-123', 'job-b')).toBeUndefined();
   });
 
   it('consumePendingJobContext returns undefined and does not error when no row exists', async () => {
@@ -6240,7 +6257,11 @@ describe('dispatchReadyJob — a pending hold is not dispatchable', () => {
         where: function (this: unknown) {
           return this;
         },
-        execute: async () => undefined,
+        returning: function (this: unknown) {
+          return this;
+        },
+        // The consume claims the row the job's pending context was stored in.
+        execute: async () => [{ job_name: 'deploy' }],
         returningAll: function (this: unknown) {
           return this;
         },
@@ -6274,67 +6295,76 @@ describe('dispatchReadyJob — a pending hold is not dispatchable', () => {
     expect(still).toBeDefined();
   });
 
-  it('keeps refusing while a SECOND hold on the same job is still pending', async () => {
+  /**
+   * A stub that applies the hold query's `=` and `in` filters to `rows` and
+   * returns the first match, as Postgres would. Every other table reads empty.
+   */
+  function holdRowsDb(rows: Array<Record<string, unknown>>) {
+    return {
+      selectFrom: (table: string) => {
+        const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+        const query = {
+          select: () => query,
+          selectAll: () => query,
+          where: (column: string, op: string, value: unknown) => {
+            filters.push((row) =>
+              op === 'in' ? (value as unknown[]).includes(row[column]) : row[column] === value,
+            );
+            return query;
+          },
+          executeTakeFirst: async () =>
+            table === 'held_runs' ? rows.find((row) => filters.every((f) => f(row))) : undefined,
+          execute: async () => [],
+        };
+        return query;
+      },
+      deleteFrom: () => {
+        const claim = {
+          where: () => claim,
+          returning: () => claim,
+          execute: async () => [{ job_name: 'deploy' }],
+        };
+        return claim;
+      },
+    } as never;
+  }
+
+  it('keeps refusing while a SECOND hold on the same job is pending, rejected or expired', async () => {
     // An SDK `requireApproval` plus a security-typed context gate give TWO
     // `held_runs` rows on one (run_id, job_id), and the job runs only once both
-    // are satisfied. The query filters on `status = 'pending'` and takes the
-    // first match, so releasing one row still yields the other.
-    //
-    // The stub records its `where` clauses: without the status filter the query
-    // would take whichever row Postgres returned first, and a released row would
-    // read as "nothing is holding this job".
-    const rows = [{ status: 'released' }, { status: 'pending' }];
-    const wheres: unknown[][] = [];
-    const twoHoldDb = {
-      selectFrom: () => ({
-        select: function (this: unknown) {
-          return this;
-        },
-        selectAll: function (this: unknown) {
-          return this;
-        },
-        where: function (this: unknown, ...args: unknown[]) {
-          wheres.push(args);
-          return this;
-        },
-        executeTakeFirst: async () =>
-          // Applied by the query, not assumed by the stub: with no status
-          // filter this yields the released row, exactly as Postgres would.
-          wheres.some((w) => w[0] === 'status')
-            ? rows.find((r) => r.status === 'pending')
-            : rows[0],
-      }),
-      deleteFrom: () => ({
-        where: function (this: unknown) {
-          return this;
-        },
-        execute: async () => undefined,
-        returningAll: function (this: unknown) {
-          return this;
-        },
-        executeTakeFirst: async () => undefined,
-      }),
-    } as never;
+    // are satisfied. The released row comes first, so a query that took the first
+    // row of the job would read "nothing is holding this job".
+    const cases = [
+      { second: HeldRunStatus.Pending, dispatches: false },
+      { second: HeldRunStatus.Rejected, dispatches: false },
+      { second: HeldRunStatus.Expired, dispatches: false },
+      // breaks-if-wrong: two holds that both let the job through must dispatch it.
+      { second: HeldRunStatus.Approved, dispatches: true },
+      { second: HeldRunStatus.Released, dispatches: true },
+    ];
+    for (const { second, dispatches } of cases) {
+      const runId = `run-two-holds-${second}`;
+      const db = holdRowsDb([
+        { run_id: runId, job_id: 'deploy', status: HeldRunStatus.Released },
+        { run_id: runId, job_id: 'deploy', status: second },
+      ]);
+      await storePendingJobContext(undefined, runId, 'deploy', {
+        jobInput: { runId, jobName: 'deploy', jobConfig: {} } as never,
+        runsOnLabels: ['default'],
+      });
+      const dispatch = vi
+        .fn()
+        .mockResolvedValue({ status: 'dispatched', agentId: 'a1', jobId: 'j1' });
 
-    await storePendingJobContext(undefined, 'run-two-holds', 'deploy', {
-      jobInput: { runId: 'run-two-holds', jobName: 'deploy', jobConfig: {} } as never,
-      runsOnLabels: ['default'],
-    });
-    const dispatch = vi.fn();
+      await dispatchReadyJob(runId, 'deploy', { dispatch } as never, undefined, undefined, db);
 
-    await dispatchReadyJob(
-      'run-two-holds',
-      'deploy',
-      { dispatch } as never,
-      undefined,
-      undefined,
-      twoHoldDb,
-    );
-
-    expect(wheres).toContainEqual(['status', '=', HeldRunStatus.Pending]);
-    expect(dispatch).not.toHaveBeenCalled();
-    // And the resume path survives for whoever answers the second hold.
-    expect(await consumePendingJobContext(undefined, 'run-two-holds', 'deploy')).toBeDefined();
+      // fails-when: the gate takes the first hold row of the job, or leaves `rejected` or
+      // `expired` out of its filter, so the second hold is never read.
+      expect(dispatch.mock.calls.length, second).toBe(dispatches ? 1 : 0);
+      // A refusal keeps the resume path for whoever answers the second hold.
+      const context = await consumePendingJobContext(undefined, runId, 'deploy');
+      expect(context === undefined, second).toBe(dispatches);
+    }
   });
 
   it('dispatches once the hold is released', async () => {
@@ -6408,7 +6438,11 @@ describe('dispatchReadyJob — a pending hold is not dispatchable', () => {
           where: function (this: unknown) {
             return this;
           },
-          execute: async () => undefined,
+          returning: function (this: unknown) {
+            return this;
+          },
+          // The consume claims the row the job's pending context was stored in.
+          execute: async () => [{ job_name: 'deploy' }],
           returningAll: function (this: unknown) {
             return this;
           },
@@ -6431,10 +6465,10 @@ describe('dispatchReadyJob — a pending hold is not dispatchable', () => {
         { dispatch } as never,
         undefined,
         undefined,
-        throwingDb(PENDING_HOLD_READ_ATTEMPTS, calls),
+        throwingDb(HOLD_GATE_READ_ATTEMPTS, calls),
       );
 
-      expect(calls.n).toBe(PENDING_HOLD_READ_ATTEMPTS);
+      expect(calls.n).toBe(HOLD_GATE_READ_ATTEMPTS);
       expect(dispatch).not.toHaveBeenCalled();
       // Parked, not lost: the context is still there for the release path and
       // for the needs-scheduler recovery loop on the next start.
@@ -6443,7 +6477,7 @@ describe('dispatchReadyJob — a pending hold is not dispatchable', () => {
 
     it('dispatches when a transient failure clears within the retries', async () => {
       // Two failures then a success, as a literal: a count derived from
-      // PENDING_HOLD_READ_ATTEMPTS would still pass with a budget of 1.
+      // HOLD_GATE_READ_ATTEMPTS would still pass with a budget of 1.
       const calls = { n: 0 };
       await storePendingJobContext(undefined, 'run-db-blip', 'deploy', {
         jobInput: { runId: 'run-db-blip', jobName: 'deploy', jobConfig: {} } as never,
@@ -6468,16 +6502,16 @@ describe('dispatchReadyJob — a pending hold is not dispatchable', () => {
 
     it('budgets enough attempts to ride out a blip', () => {
       // One attempt would make every transient blip a park.
-      expect(PENDING_HOLD_READ_ATTEMPTS).toBeGreaterThanOrEqual(3);
+      expect(HOLD_GATE_READ_ATTEMPTS).toBeGreaterThanOrEqual(3);
     });
 
-    it('hasPendingHold answers held rather than free when the read never succeeds', async () => {
+    it('blockingHoldStatus answers held rather than free when the read never succeeds', async () => {
       const calls = { n: 0 };
-      const held = await hasPendingHold(throwingDb(99, calls), 'run-x', 'deploy', {
+      const held = await blockingHoldStatus(throwingDb(99, calls), 'run-x', 'deploy', {
         attempts: 2,
         retryBaseMs: 0,
       });
-      expect(held).toBe(true);
+      expect(held).toBe(HeldRunStatus.Pending);
       expect(calls.n).toBe(2);
     });
   });

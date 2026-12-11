@@ -9,6 +9,7 @@ import {
   type BringupApiDeps,
 } from './bringup-api.js';
 import { agentPackageKey } from '../agent-packaging/upload.js';
+import { AgentApiRefusalError } from './agent-api-registry.js';
 
 const TARGET = 'box-9';
 const OPS = 'ops-1';
@@ -156,9 +157,11 @@ describe('createRestageAgentHandler', () => {
       properties: props,
       staged: '1.0.0',
     });
-    await expect(createRestageAgentHandler(deps)(OPS, { targetAgentId: TARGET })).rejects.toThrow(
-      /payload unavailable/i,
-    );
+    const refusal = createRestageAgentHandler(deps)(OPS, { targetAgentId: TARGET });
+    await expect(refusal).rejects.toThrow(/payload unavailable/i);
+    // fails-when: a plain Error, which the agent WS handler replaces with a fixed
+    // internal-error string, so the workflow never sees why the host was held.
+    await expect(refusal).rejects.toBeInstanceOf(AgentApiRefusalError);
     expect(recordStagedVersion).not.toHaveBeenCalled();
   });
 
@@ -168,9 +171,9 @@ describe('createRestageAgentHandler', () => {
       properties: {},
     });
     // fails-when: the text names a flag kici-admin host declare does not have (--property).
-    await expect(createRestageAgentHandler(deps)(OPS, { targetAgentId: TARGET })).rejects.toThrow(
-      /no restart method.*kici-admin host declare --prop\b/is,
-    );
+    const refusal = createRestageAgentHandler(deps)(OPS, { targetAgentId: TARGET });
+    await expect(refusal).rejects.toThrow(/no restart method.*kici-admin host declare --prop\b/is);
+    await expect(refusal).rejects.toBeInstanceOf(AgentApiRefusalError);
   });
 
   it('denies a caller without ssh-transport', async () => {

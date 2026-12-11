@@ -1210,8 +1210,8 @@ export class ContainerSandbox implements ExecutionSandbox {
 
   // --- Lifecycle: abort ---
 
-  async abort(): Promise<void> {
-    await this.handleAbort();
+  async abort(opts: { force?: boolean } = {}): Promise<void> {
+    await this.handleAbort(opts.force === true);
   }
 
   // --- Lifecycle: teardown ---
@@ -1289,24 +1289,27 @@ export class ContainerSandbox implements ExecutionSandbox {
     stream.write(JSON.stringify(msg) + '\n');
   }
 
-  /** Write abort to stdin, wait the grace period, then force-stop the container. */
-  private async handleAbort(): Promise<void> {
+  /**
+   * Write abort to stdin, wait the grace period, then force-stop the container.
+   * `force` stops it at once, so no cancel hook runs.
+   */
+  private async handleAbort(force = false): Promise<void> {
     if (!this.execStream && !this.container) return;
 
-    logger.info('Aborting sandbox execution', { name: this.containerName });
+    logger.info('Aborting sandbox execution', { name: this.containerName, force });
 
     // Best-effort: the runner honours this in fork mode; in container mode
     // SIGTERM is the primary mechanism.
     if (this.execStream) {
       try {
-        const abortMsg: AgentToRunnerMessage = { type: 'abort' };
+        const abortMsg: AgentToRunnerMessage = { type: 'abort', ...(force && { force: true }) };
         this.execStream.write(JSON.stringify(abortMsg) + '\n');
       } catch {
         // Stream may already be closed.
       }
     }
 
-    await new Promise<void>((resolve) => setTimeout(resolve, ABORT_GRACE_MS));
+    if (!force) await new Promise<void>((resolve) => setTimeout(resolve, ABORT_GRACE_MS));
 
     if (this.container) {
       try {

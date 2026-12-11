@@ -222,7 +222,7 @@ describe('verifyInboundWebhook (generic, hmac_sha256)', () => {
       signatureHeader: sig,
       clientIp: null,
     });
-    expect(out).toEqual({ result: 'accepted' });
+    expect(out).toMatchObject({ result: 'accepted', event: 'default' });
   });
 
   it('rejects an HMAC signature mismatch', async () => {
@@ -355,7 +355,7 @@ describe('verifyInboundWebhook (generic, bearer_token)', () => {
       signatureHeader: null,
       clientIp: null,
     });
-    expect(out).toEqual({ result: 'accepted' });
+    expect(out).toMatchObject({ result: 'accepted', event: 'default' });
   });
 
   it('rejects a wrong Bearer token', async () => {
@@ -373,6 +373,44 @@ describe('verifyInboundWebhook (generic, bearer_token)', () => {
       clientIp: null,
     });
     expect(out.result).toBe('rejected_signature');
+  });
+});
+
+describe('verifyInboundWebhook (generic, api_key)', () => {
+  const ROUTING = 'generic:org-1:src-key';
+  const KEY = 'kici_key_abc123';
+
+  const verify = (headers: Record<string, string>) =>
+    verifyInboundWebhook(
+      {
+        db: createMockDb().db,
+        secretStore: fakeSecretStore({}),
+        genericSourceManager: fakeGenericSourceManager({
+          routing_key: ROUTING,
+          verification_method: 'api_key',
+          verification_config: JSON.stringify({ key: KEY, header: 'x-api-key' }),
+        }),
+      },
+      {
+        routingKey: ROUTING,
+        body: Buffer.from('{}'),
+        headers,
+        signatureHeaderName: null,
+        signatureHeader: null,
+        clientIp: null,
+      },
+    );
+
+  // fails-when: the relay verifier has no api_key case — such a row then
+  // answers rejected_misconfigured, as it did before.
+  it('accepts the configured key in the configured header', async () => {
+    expect(await verify({ 'x-api-key': KEY })).toMatchObject({ result: 'accepted' });
+  });
+
+  // breaks-if-wrong: a wrong key, or the key in another header, is refused.
+  it('rejects a wrong key and a key in another header', async () => {
+    expect((await verify({ 'x-api-key': 'wrong' })).result).toBe('rejected_signature');
+    expect((await verify({ authorization: `Bearer ${KEY}` })).result).toBe('rejected_signature');
   });
 });
 
@@ -402,7 +440,7 @@ describe('verifyInboundWebhook (generic, ip_allowlist)', () => {
       signatureHeader: null,
       clientIp: '10.0.0.1',
     });
-    expect(out).toEqual({ result: 'accepted' });
+    expect(out).toMatchObject({ result: 'accepted', event: 'default' });
   });
 
   it('rejects an IP outside the allowlist', async () => {
@@ -459,6 +497,129 @@ describe('verifyInboundWebhook (generic, none)', () => {
       signatureHeader: null,
       clientIp: null,
     });
-    expect(out).toEqual({ result: 'accepted' });
+    expect(out).toMatchObject({ result: 'accepted', event: 'default' });
+  });
+});
+
+describe('verifyInboundWebhook (generic, event resolution)', () => {
+  const ROUTING = 'generic:org-1:src-forge';
+
+  function forgeDeps(source: { event_type_header?: string; event_type_path?: string }) {
+    return {
+      db: createMockDb().db,
+      secretStore: fakeSecretStore({}),
+      genericSourceManager: {
+        getByRoutingKey: vi.fn().mockResolvedValue({
+          routing_key: ROUTING,
+          verification_method: 'none',
+          verification_config: '{}',
+          event_type_header: source.event_type_header ?? null,
+          event_type_path: source.event_type_path ?? null,
+        }),
+      } as unknown as VerifyInboundDeps['genericSourceManager'],
+    } satisfies VerifyInboundDeps;
+  }
+
+  const verify = (
+    deps: VerifyInboundDeps,
+    headers: Record<string, string>,
+    body = '{"ref":"refs/heads/main"}',
+  ) =>
+    verifyInboundWebhook(deps, {
+      routingKey: ROUTING,
+      body: Buffer.from(body),
+      headers,
+      signatureHeaderName: null,
+      signatureHeader: null,
+      clientIp: null,
+    });
+
+  // fails-when: the verifier stops reading the source's configured header — the
+  // event is then `default`, the value a relayed forge push used to get.
+  it('reads the event from the source-configured header', async () => {
+    const out = await verify(forgeDeps({ event_type_header: 'X-Gitea-Event' }), {
+      'content-type': 'application/json',
+      'x-gitea-event': 'push',
+    });
+    expect(out).toMatchObject({ result: 'accepted', event: 'push' });
+  });
+
+  it('reads the event from the source-configured body path', async () => {
+    const out = await verify(
+      forgeDeps({ event_type_path: 'meta.kind' }),
+      { 'content-type': 'application/json' },
+      '{"meta":{"kind":"deploy.success"}}',
+    );
+    expect(out).toMatchObject({ result: 'accepted', event: 'deploy.success' });
+  });
+
+  // fails-when: the verifier reads a missing content-type as a type that is not
+  // JSON — the body path then resolves `default`, while the direct route parses
+  // the same request as JSON.
+  it('reads the body path of a request that sent no content-type, as the direct route does', async () => {
+    const out = await verify(
+      forgeDeps({ event_type_path: 'meta.kind' }),
+      {},
+      '{"meta":{"kind":"deploy.success"}}',
+    );
+    expect(out).toMatchObject({ result: 'accepted', event: 'deploy.success' });
+  });
+
+  // breaks-if-wrong: a sender that names its event in X-Event-Type keeps that event.
+  it('falls back to x-event-type when the configured header is absent', async () => {
+    const out = await verify(forgeDeps({ event_type_header: 'X-Gitea-Event' }), {
+      'x-event-type': 'deploy.success',
+    });
+    expect(out).toMatchObject({ result: 'accepted', event: 'deploy.success' });
+  });
+
+  // fails-when: the relay verifier stops handing on the source's allowed events
+  // and idempotency config — the relay then processes every event and every
+  // redelivery, as it did before it ran the direct route's gate.
+  it("resolves the source's gate against the resolved event", async () => {
+    const deps: VerifyInboundDeps = {
+      db: createMockDb().db,
+      secretStore: fakeSecretStore({}),
+      genericSourceManager: {
+        getByRoutingKey: vi.fn().mockResolvedValue({
+          id: 'src-forge-id',
+          routing_key: ROUTING,
+          provider_type: 'generic',
+          verification_method: 'none',
+          verification_config: '{}',
+          event_type_header: 'X-Gitea-Event',
+          event_type_path: null,
+          allowed_events: '["push"]',
+          idempotency_key_header: 'X-Gitea-Delivery',
+          idempotency_key_path: null,
+        }),
+      } as unknown as VerifyInboundDeps['genericSourceManager'],
+    };
+    const out = await verify(deps, { 'x-gitea-event': 'issues', 'x-gitea-delivery': 'del-1' });
+    expect(out.genericGate).toEqual({
+      sourceId: 'src-forge-id',
+      idempotencyKey: 'del-1',
+      filteredReason: "Event 'issues' not in allowed list",
+    });
+    // breaks-if-wrong: an allowed event resolves an unfiltered gate.
+    const allowed = await verify(deps, { 'x-gitea-event': 'push', 'x-gitea-delivery': 'del-2' });
+    expect(allowed.genericGate?.filteredReason).toBeNull();
+  });
+
+  it('carries no event on a rejection', async () => {
+    const deps: VerifyInboundDeps = {
+      db: createMockDb().db,
+      secretStore: fakeSecretStore({}),
+      genericSourceManager: fakeGenericSourceManager({
+        routing_key: ROUTING,
+        verification_method: 'bearer_token',
+        verification_config: JSON.stringify({ token: 'right' }),
+      }),
+    };
+    const out = await verify(deps, { authorization: 'Bearer wrong', 'x-event-type': 'push' });
+    expect(out).toEqual({
+      result: 'rejected_signature',
+      reason: 'verification_method=bearer_token did not pass',
+    });
   });
 });

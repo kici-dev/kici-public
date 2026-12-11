@@ -11,6 +11,7 @@ import { ZipArchive } from 'archiver';
 import type { AdminApiClient, FleetTopologyResponse } from '../api-client.js';
 import { addLogsToArchive } from '@kici-dev/shared';
 import { cliAction } from './shared/cli-action.js';
+import { resolveSelection } from '../../diagnostics/fleet-selection.js';
 
 interface DebugBundleOptions {
   output: string;
@@ -185,24 +186,38 @@ async function runFleetBundle(client: AdminApiClient, opts: DebugBundleOptions):
 
 /**
  * A bare `--pick` on a TTY opens an interactive checkbox over the topology; a
- * value splits on commas; no flag means everything.
+ * value splits on commas; no flag means everything. A pick that names no node
+ * of the topology is refused, because an empty selection list means "everything".
  */
 async function resolveFleetSelectors(
   client: AdminApiClient,
   opts: DebugBundleOptions,
 ): Promise<string[]> {
   if (opts.pick === undefined) return [];
-  if (typeof opts.pick === 'string') {
-    return opts.pick
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-  if (!process.stdout.isTTY) {
+  if (typeof opts.pick !== 'string' && !process.stdout.isTTY) {
     throw new Error('--pick with no value requires a TTY; pass comma-separated selectors instead');
   }
-  const { checkbox } = await import('@inquirer/prompts');
   const topology = await client.getFleetTopology();
+  const selectors =
+    typeof opts.pick === 'string'
+      ? opts.pick
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : await pickInteractively(topology);
+  if (selectors.length === 0) {
+    throw new Error('--pick selected no nodes; omit --pick to collect the whole fleet');
+  }
+  if (resolveSelection(topology, selectors).size === 0) {
+    throw new Error(
+      `--pick ${selectors.join(',')} matches no node; run --fleet --list to see the fleet`,
+    );
+  }
+  return selectors;
+}
+
+async function pickInteractively(topology: FleetTopologyResponse): Promise<string[]> {
+  const { checkbox } = await import('@inquirer/prompts');
   const choices = topology.nodes.map((n) => ({
     name: `${n.kind === 'orchestrator' ? `[${n.role ?? 'orchestrator'}]` : '  agent'} ${n.id}${
       n.hostname ? ` @ ${n.hostname}` : ''

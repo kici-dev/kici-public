@@ -18,9 +18,11 @@ import { buildHeldRunRelease, DEFAULT_LOCAL_REJECT_REASON } from './held-run-rel
 
 const rejectWorkflow = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('../pipeline/resume-workflow.js', () => ({ rejectWorkflow }));
+const endHeldJob = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('./end-held-job.js', () => ({ endHeldJob }));
 
 const SIGNAL = { holdId: 'h', runId: 'r', jobId: 'j' } as ReleaseSignal;
-const HOLD = { id: 'h', run_id: 'r' } as HeldRun;
+const HOLD = { id: 'h', run_id: 'r', job_id: 'deploy' } as HeldRun;
 
 /** A processing-deps bag whose provider registry answers for one routing key. */
 function makeDeps(posterName: string): ProcessingDeps {
@@ -76,6 +78,31 @@ describe('buildHeldRunRelease', () => {
     // The db ON the bag, or a cancel writes to a different connection than
     // the dispatch it undoes.
     expect(db).toBe((procDeps as ProcessingDeps).db);
+  });
+
+  it('ends the job of a rejected job hold through the LIVE bag’s tracker and db', async () => {
+    endHeldJob.mockClear();
+    const executionTracker = { tag: 'tracker' };
+    const live = { ...makeDeps('a'), executionTracker } as unknown as ProcessingDeps;
+    const bag = buildHeldRunRelease({
+      onJobRelease: vi.fn(async () => {}),
+      buildProcessingDeps: () => live,
+    })!;
+    await bag.onJobReject(HOLD, 'Approval rejected for job hold: no');
+    // fails-when: the bag omits the job-reject arm, so a rejected job hold strands its job.
+    expect(endHeldJob).toHaveBeenCalledWith(
+      { db: live.db, executionTracker },
+      HOLD,
+      'Approval rejected for job hold: no',
+    );
+  });
+
+  it('refuses loudly when the bag carries no execution tracker', async () => {
+    const bag = buildHeldRunRelease({
+      onJobRelease: vi.fn(async () => {}),
+      buildProcessingDeps: () => makeDeps('a'),
+    })!;
+    await expect(bag.onJobReject(HOLD, 'x')).rejects.toThrow(/No execution tracker or database/);
   });
 
   it('falls back to a scope-neutral reason when the operator gave none', async () => {

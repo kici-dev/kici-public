@@ -62,7 +62,7 @@ sequenceDiagram
 - Agent transitions to `registered` state upon receiving `register.ack`
 - Heartbeats start after `register.ack` is received
 - Event and log buffers flush after `register.ack` is received
-- Status messages (`job.status`, `step.status`) use `sendDirect()` (bypasses both buffers)
+- Status messages (`job.status`, `step.status`) go through `send()` and the `EventBuffer`
 - Log lines go through `streamLog()` into a dedicated `LogBuffer` (separate from the protocol `EventBuffer`)
 
 ## Reconnection strategy
@@ -121,7 +121,7 @@ During disconnection, messages are buffered in memory and flushed in order on re
 
 ### Orchestrator upstream EventBuffer
 
-The orchestrator's upstream connection buffers execution events and log chunks during disconnection (10,000-message ring buffer, oldest-first overflow), flushes them after the upstream auth handshake completes, and bypasses the buffer for protocol ACKs that must be sent only when the link is up.
+During a disconnection, the orchestrator's upstream connection buffers its outbound frames: status updates, execution events and log chunks. The buffer is a 10,000-message ring buffer with oldest-first overflow. The orchestrator flushes it after the upstream auth handshake completes, and bypasses it for protocol ACKs that must be sent only when the link is up.
 
 ### OrchestratorClient buffers (Agent to Orchestrator)
 
@@ -129,13 +129,13 @@ The agent uses two separate buffers:
 
 **EventBuffer** (protocol messages):
 
-| Property               | Value                                             |
-| ---------------------- | ------------------------------------------------- |
-| Maximum size           | 5,000 messages                                    |
-| Overflow behavior      | Oldest message dropped (via `RingBuffer`)         |
-| Flush trigger          | After `register.ack` received                     |
-| Bypass mechanism       | `sendDirect()` for status messages (not buffered) |
-| Message types buffered | `job.heartbeat` and other protocol messages       |
+| Property               | Value                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| Maximum size           | 5,000 messages                                                                   |
+| Overflow behavior      | Oldest message dropped (via `RingBuffer`)                                        |
+| Flush trigger          | After `register.ack` received                                                    |
+| Bypass mechanism       | `sendDirect()` for `agent.status` and metrics reports (not buffered)             |
+| Message types buffered | `job.status`, `step.status`, `job.heartbeat` and other frames sent with `send()` |
 
 **LogBuffer** (log lines):
 
@@ -146,7 +146,7 @@ The agent uses two separate buffers:
 | Flush trigger          | After `register.ack` received          |
 | Message types buffered | Log lines from step execution          |
 
-Status messages (`job.status`, `step.status`) use `sendDirect()` and bypass both buffers. Log lines go through `streamLog()` into the dedicated `LogBuffer`, not the `EventBuffer`.
+Status messages (`job.status`, `step.status`) go through `send()`, so the EventBuffer holds them across a disconnect: a lost terminal transition would leave the run `running` until stale detection. `sendDirect()` drops a frame while the socket is closed. Log lines go through `streamLog()` into the dedicated `LogBuffer`, not the `EventBuffer`.
 
 > See `packages/agent/src/ws/event-buffer.ts` for the implementation.
 

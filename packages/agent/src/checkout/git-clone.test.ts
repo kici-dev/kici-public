@@ -79,7 +79,8 @@ describe('gitClone', () => {
     expect(cloneCall.args).toContain('/tmp/work');
   });
 
-  it('uses -c http.extraHeader for basic auth (NOT in the URL)', async () => {
+  it('passes the basic auth header through the env, never the argv or the URL', async () => {
+    mismatchOnce();
     await gitClone({
       repoUrl: 'https://github.com/org/repo.git',
       ref: 'main',
@@ -88,16 +89,28 @@ describe('gitClone', () => {
       gitAuth: { kind: 'basic', user: 'x-access-token', secret: 'ghs_secret123' },
     });
 
-    const cloneCall = execFileSyncCalls[0];
-    expect(cloneCall.args).toContain('-c');
     const basicB64 = Buffer.from('x-access-token:ghs_secret123').toString('base64');
-    expect(cloneCall.args).toContain(`http.extraHeader=Authorization: Basic ${basicB64}`);
-    const urlArg = cloneCall.args.find((a) => a.includes('github.com'));
-    expect(urlArg).toBe('https://github.com/org/repo.git');
-    expect(urlArg).not.toContain('ghs_secret123');
+    const networkCalls = execFileSyncCalls.filter(
+      (c) => c.args.includes('clone') || c.args.includes('fetch'),
+    );
+    expect(networkCalls.map((c) => c.args.find((a) => ['clone', 'fetch'].includes(a)))).toEqual([
+      'clone',
+      'fetch',
+    ]);
+    for (const call of execFileSyncCalls) {
+      // fails-when: the header rides `-c http.extraHeader=...`, readable in /proc/<pid>/cmdline
+      expect(call.args.join(' ')).not.toContain(basicB64);
+      expect(call.args.join(' ')).not.toContain('ghs_secret123');
+    }
+    for (const call of networkCalls) {
+      const env = call.opts.env as NodeJS.ProcessEnv;
+      expect(env.GIT_CONFIG_KEY_0).toBe('http.extraHeader');
+      expect(env.GIT_CONFIG_VALUE_0).toBe(`Authorization: Basic ${basicB64}`);
+      expect(env.GIT_CONFIG_COUNT).toBe('1');
+    }
   });
 
-  it('does not include extraHeader when no token provided', async () => {
+  it('sets no auth header when no token provided', async () => {
     await gitClone({
       repoUrl: 'https://github.com/org/repo.git',
       ref: 'main',
@@ -106,8 +119,8 @@ describe('gitClone', () => {
     });
 
     const cloneCall = execFileSyncCalls[0];
-    expect(cloneCall.args).not.toContain('-c');
     expect(cloneCall.args.join(' ')).not.toContain('Authorization');
+    expect(cloneCall.opts.env).toBeUndefined();
   });
 
   it('verifies SHA after clone succeeds when HEAD matches', async () => {
@@ -173,64 +186,42 @@ describe('gitClone', () => {
     expect(cloneCall.args[depthIdx + 1]).toBe('10');
   });
 
-  it('redacts auth token from clone error messages', async () => {
-    const token = 'ghs_secret123';
-    const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
-
+  // execFileSync quotes the argv in its error, as Node does.
+  function failOn(subcommand: 'clone' | 'fetch'): void {
     vi.mocked(execFileSync).mockImplementation(((cmd: unknown, args: unknown[]) => {
       const argsArr = (args ?? []) as string[];
-      if (argsArr.includes('clone')) {
-        throw new Error(
-          `Command failed: git -c http.extraHeader=Authorization: Basic ${basic} clone --depth 1 --branch main https://github.com/org/repo.git /tmp/work`,
-        );
-      }
-      return Buffer.from('');
-    }) as any);
-
-    const err = await gitClone({
-      repoUrl: 'https://github.com/org/repo.git',
-      ref: 'main',
-      sha: 'abc123',
-      workDir: '/tmp/work',
-      gitAuth: { kind: 'basic', user: 'x-access-token', secret: token },
-    }).catch((e) => e);
-
-    expect(err).toBeInstanceOf(Error);
-    expect(err.message).not.toContain(basic);
-    expect(err.message).not.toContain(token);
-    expect(err.message).toContain('[REDACTED]');
-  });
-
-  it('redacts auth token from fetch error messages on SHA mismatch', async () => {
-    const token = 'ghs_secret456';
-    const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
-    let callCount = 0;
-
-    vi.mocked(execFileSync).mockImplementation(((cmd: unknown, args: unknown[]) => {
-      const argsArr = (args ?? []) as string[];
-      callCount++;
       if (argsArr.includes('rev-parse')) return 'deadbeef12345\n';
-      if (argsArr.includes('fetch')) {
-        throw new Error(
-          `Command failed: git -C /tmp/work -c http.extraHeader=Authorization: Basic ${basic} fetch --depth 50 origin abc123`,
-        );
+      if (argsArr.includes(subcommand)) {
+        throw new Error(`Command failed: ${String(cmd)} ${argsArr.join(' ')}\nfatal: 403`);
       }
       return Buffer.from('');
     }) as any);
+  }
 
-    const err = await gitClone({
-      repoUrl: 'https://github.com/org/repo.git',
-      ref: 'main',
-      sha: 'abc123',
-      workDir: '/tmp/work',
-      gitAuth: { kind: 'basic', user: 'x-access-token', secret: token },
-    }).catch((e) => e);
+  it.each(['clone', 'fetch'] as const)(
+    'keeps the auth token out of a failed %s error',
+    async (subcommand) => {
+      const token = 'ghs_secret456';
+      const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+      failOn(subcommand);
 
-    expect(err).toBeInstanceOf(Error);
-    expect(err.message).not.toContain(basic);
-    expect(err.message).not.toContain(token);
-    expect(err.message).toContain('[REDACTED]');
-  });
+      const err = await gitClone({
+        repoUrl: 'https://github.com/org/repo.git',
+        ref: 'main',
+        sha: 'abc123',
+        workDir: '/tmp/work',
+        gitAuth: { kind: 'basic', user: 'x-access-token', secret: token },
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(Error);
+      // breaks-if-wrong: the error still names the failed command
+      expect(err.message).toContain(`git `);
+      expect(err.message).toContain(subcommand);
+      expect(err.message).not.toContain(basic);
+      expect(err.message).not.toContain(token);
+      expect(err.stack ?? '').not.toContain(basic);
+    },
+  );
 
   it('deepens and checks out on SHA mismatch then succeeds', async () => {
     mismatchOnce();
@@ -299,9 +290,9 @@ describe('gitClone', () => {
       gitAuth: { kind: 'basic', user: 'git', secret: 'pw' },
     });
 
-    const cloneCall = execFileSyncCalls[0];
+    const env = execFileSyncCalls[0].opts.env as NodeJS.ProcessEnv;
     const basicB64 = Buffer.from('git:pw').toString('base64');
-    expect(cloneCall.args).toContain(`http.extraHeader=Authorization: Basic ${basicB64}`);
+    expect(env.GIT_CONFIG_VALUE_0).toBe(`Authorization: Basic ${basicB64}`);
   });
 
   it('sets GIT_SSH_COMMAND when gitAuth.kind is ssh', async () => {
@@ -318,8 +309,8 @@ describe('gitClone', () => {
     });
 
     const cloneCall = execFileSyncCalls[0];
-    expect(cloneCall.args).not.toContain('http.extraHeader=Authorization: Basic ');
     const env = cloneCall.opts.env as Record<string, string> | undefined;
+    expect(env?.GIT_CONFIG_COUNT).toBeUndefined();
     expect(env).toBeDefined();
     expect(env!.GIT_SSH_COMMAND).toBeDefined();
     expect(env!.GIT_SSH_COMMAND).toMatch(/^ssh /);
@@ -515,14 +506,15 @@ describe('gitClone', () => {
       expect(execFileSyncCalls[1].args).toEqual([
         '-C',
         '/tmp/work',
-        '-c',
-        `http.extraHeader=Authorization: Basic ${basicB64}`,
         'fetch',
         '--depth',
         '3',
         '--tags',
         'origin',
       ]);
+      expect((execFileSyncCalls[1].opts.env as NodeJS.ProcessEnv).GIT_CONFIG_VALUE_0).toBe(
+        `Authorization: Basic ${basicB64}`,
+      );
       expect(execFileSyncCalls[2].args).toContain('rev-parse');
     });
 

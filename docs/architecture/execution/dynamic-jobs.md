@@ -352,7 +352,8 @@ An event-only DynamicJobFn is evaluated during webhook processing, before any jo
 `dynamicJob` is polymorphic. The function form is unchanged (event-only, dispatched at webhook time). An options-object form `{ needs, generate, gitCredentials }` marks a result-aware generator when it declares `needs`; without `needs` it is dispatched at webhook time like the function form. The options form is also the only place a generator declares `gitCredentials` — the named git credentials every job it generates inherits. The lock file's dynamic entry carries that map. The orchestrator copies it onto each generated child from the lock entry alone, never from the generated job definitions the agent's dynamic-eval reply returns, so job code cannot declare its own authorization.
 
 ```typescript
-import { workflow, job, step, push, dynamicJob, dynamicGroup } from '@kici-dev/sdk';
+import { workflow, job, step, push, dynamicJob, dynamicGroup, z } from '@kici-dev/sdk';
+import type { GroupNeedEntry, SingleNeedEntry } from '@kici-dev/sdk';
 
 const discover = job('discover', {
   runsOn: 'linux',
@@ -370,16 +371,17 @@ export default workflow('fan-out', {
     discover,
     dynamicJob('reports', {
       needs: ['discover', dynamicGroup('scan-shards')],
-      generate: async ({ ctx }) => {
-        const targets = ctx.needs.discover.result.targets; // single job → OutputProxy
-        return ctx.needs['scan-shards'].map(
-          (
-            { name, result }, // group → ordered [{ name, result }]
-          ) =>
-            job(`report-${name}`, {
-              runsOn: 'linux',
-              run: async () => report(result.findings),
-            }),
+      generate: async ({ ctx, log }) => {
+        // single job → { result, status }; `result` keys the outputs by step name
+        const { result } = ctx.needs!.discover as SingleNeedEntry<{ emit: { targets: string[] } }>;
+        log.info(`targets: ${result.emit.targets.join(', ')}`);
+        // group → ordered [{ name, result, status }]
+        const shards = ctx.needs!['scan-shards'] as GroupNeedEntry[];
+        return shards.map(({ name }) =>
+          job(`report-${name}`, {
+            runsOn: 'linux',
+            run: async ({ log }) => log.info(`reporting on ${name}`),
+          }),
         );
       },
     }),
@@ -387,7 +389,7 @@ export default workflow('fan-out', {
 });
 ```
 
-- `ctx.needs.<jobName>` (a static / named-job need) is `{ result, status }`: `result` is an `OutputProxy` with the same shape as `jobRef.result` (`ctx.needs.<job>.result.<step>.<field>`; single-step `run` jobs flatten to `ctx.needs.<job>.result.<field>`), and `status` is the upstream's terminal status.
+- `ctx.needs.<jobName>` (a static / named-job need) is `{ result, status }`: `result` is an `OutputProxy` with the same shape as `jobRef.result` (`ctx.needs.<job>.result.<step>.<field>`; a `run` shorthand job's only step is `step-1`: `ctx.needs.<job>.result['step-1'].<field>`), and `status` is the upstream's terminal status.
 - `ctx.needs.<group>` (a `dynamicGroup(...)` need) is an **ordered array** of `{ name, result, status }`, one entry per group member in the group's deterministic eval order.
 - `needs` accepts the same edge shapes as `JobOptions.needs`, including the `{ name, when }` and `dynamicGroup('g', { when })` object forms.
 

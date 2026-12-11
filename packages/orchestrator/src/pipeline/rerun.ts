@@ -28,7 +28,7 @@ import type { BuildCoordinator } from '../cache/index.js';
 import type { DepCache } from '../cache/index.js';
 import type { PendingBuildTracker } from '../cache/index.js';
 import { claimRequestId, type RunStartAnswer } from './request-idempotency.js';
-import { ExecutionRunStatus, TERMINAL_RUN_STATES } from '@kici-dev/engine';
+import { ExecutionRunStatus, RerunErrorCode, TERMINAL_RUN_STATES } from '@kici-dev/engine';
 import {
   dispatchGlobalWorkflowsForOtherRepos,
   evaluateSecurityPolicy,
@@ -60,10 +60,10 @@ const logger = createLogger({ prefix: 'rerun' });
  * Thrown when the run row is absent from PG AND the cold-store replay failed or
  * is unavailable (chunk missing, contentHash mismatch, S3 outage, or cold-store
  * probe disabled). The Platform proxy surfaces it as HTTP 410
- * (`errorCode: 'runArchivedNotRerunnable'`).
+ * (`errorCode` `RerunErrorCode.enum.runArchivedNotRerunnable`).
  */
 export class RunArchivedNotRerunnableError extends Error {
-  readonly code = 'runArchivedNotRerunnable' as const;
+  readonly code = RerunErrorCode.enum.runArchivedNotRerunnable;
   constructor(public readonly runId: string) {
     super(
       `Run ${runId} was archived to cold storage and the chunk could not be replayed back into the orchestrator DB. ` +

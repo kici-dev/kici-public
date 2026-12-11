@@ -60,9 +60,10 @@ describe('readNeedsVerdict', () => {
 /**
  * A db with one needs edge whose upstream sits at `upstreamStatus`, and no
  * pending approval hold. `run_on` admits only `success`, so `failed` yields the
- * skip branch and `running` the not-yet-satisfied branch.
+ * skip branch and `running` the not-yet-satisfied branch. With `claimed` false,
+ * another caller already claimed the job's pending context row.
  */
-function needsDb(upstreamStatus: string) {
+function needsDb(upstreamStatus: string, claimed = true) {
   return {
     selectFrom: (table: string) => ({
       select: function (this: unknown) {
@@ -71,7 +72,7 @@ function needsDb(upstreamStatus: string) {
       where: function (this: unknown) {
         return this;
       },
-      // hasPendingHold reads held_runs via executeTakeFirst -> undefined = no hold.
+      // blockingHoldStatus reads held_runs via executeTakeFirst -> undefined = no hold.
       executeTakeFirst: async () => undefined,
       execute: async () =>
         table === 'execution_job_needs'
@@ -85,7 +86,7 @@ function needsDb(upstreamStatus: string) {
       returning: function (this: unknown) {
         return this;
       },
-      execute: async () => [],
+      execute: async () => (claimed ? [{ job_name: 'deploy' }] : []),
     }),
   } as never;
 }
@@ -249,6 +250,39 @@ describe('dispatchReadyJob needs guard', () => {
     );
 
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('neither skips nor dispatches a job whose context another caller claimed', async () => {
+    // A rejection on another peer claimed the row; this peer still caches the context.
+    for (const [runId, upstream] of [
+      ['run-lost-skip', 'failed'],
+      ['run-lost-dispatch', 'success'],
+    ] as const) {
+      const dispatch = vi.fn();
+      const onJobStatus = vi.fn().mockResolvedValue(undefined);
+      await storePendingJobContext(undefined, runId, 'deploy', {
+        jobInput: { runId, jobName: 'deploy', jobConfig: {} } as never,
+        runsOnLabels: ['default'],
+      });
+
+      await dispatchReadyJob(
+        runId,
+        'deploy',
+        { dispatch } as never,
+        {
+          onJobStatus,
+          findSyntheticJobId: vi.fn().mockResolvedValue(SYNTHETIC_ID),
+          addJobsToRun: vi.fn(),
+        } as never,
+        undefined,
+        needsDb(upstream, false),
+      );
+
+      // fails-when: the cached context counts as the claim, so a job the other caller
+      // failed is also skipped or dispatched.
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(onJobStatus).not.toHaveBeenCalled();
+    }
   });
 });
 

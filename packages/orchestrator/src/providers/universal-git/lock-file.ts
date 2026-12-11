@@ -15,9 +15,9 @@
  *     --cone .kici` so nothing outside that prefix ever hits disk.
  *
  * Auth:
- *   - HTTPS Basic (PAT / basic-auth): injected via `git -c
- *     http.extraHeader=Authorization: Basic <base64>` so the secret never
- *     appears in the repo URL / logs.
+ *   - HTTPS Basic (PAT / basic-auth): an `http.extraHeader` passed through
+ *     `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`, so the secret never
+ *     appears in the repo URL, the argv, an exec error or a log line.
  *   - SSH: materialized via `prepareSshAuthSync()` and surfaced through
  *     `GIT_SSH_COMMAND`; tempfiles are always cleaned up in a `finally`.
  *   - Git never asks for a credential: a rejected one fails the command.
@@ -141,8 +141,7 @@ export class UniversalGitLockFileFetcher implements LockFileFetcher {
 
     const { path: tempDir, cleanup: cleanupTempDir } = await makeTempDir('ugit-lockfetch');
     let sshCleanup: (() => void) | undefined;
-    let gitSshCommand: string | undefined;
-    const gitConfigArgs: string[] = [];
+    const auth: GitAuthEnv = {};
 
     try {
       if (this.params.config.credentialType === 'ssh') {
@@ -152,29 +151,25 @@ export class UniversalGitLockFileFetcher implements LockFileFetcher {
           knownHostsPem: this.params.config.sshKnownHostsPem,
         });
         sshCleanup = ssh.cleanup;
-        gitSshCommand = ssh.gitSshCommand;
+        auth.gitSshCommand = ssh.gitSshCommand;
       } else {
         const basicUser = resolveBasicUser(this.params.config) ?? 'x-access-token';
-        const header = `Authorization: Basic ${Buffer.from(
+        auth.extraHeader = `Authorization: Basic ${Buffer.from(
           `${basicUser}:${authResult.value}`,
         ).toString('base64')}`;
-        gitConfigArgs.push('-c', `http.extraHeader=${header}`);
       }
 
       // 1) `git clone --filter=blob:none --depth=1 --no-checkout <url> <dir>`
       //    — no blobs, single commit, empty worktree. The subsequent
       //    sparse-checkout call narrows the tree before we populate blobs.
-      const cloneArgs: string[] = [...gitConfigArgs, 'clone'];
+      const cloneArgs: string[] = ['clone'];
       cloneArgs.push('--filter=blob:none', '--depth=1', '--no-checkout', '--single-branch');
       if (branchHint) {
         cloneArgs.push('--branch', branchHint);
       }
       cloneArgs.push(cloneUrl, tempDir);
 
-      await runGit(cloneArgs, {
-        env: gitSshCommand ? { GIT_SSH_COMMAND: gitSshCommand } : undefined,
-        deadline,
-      });
+      await runGit(cloneArgs, { auth, deadline });
 
       // 2) `git sparse-checkout init --cone`
       // 3) `git sparse-checkout set .kici`
@@ -189,13 +184,10 @@ export class UniversalGitLockFileFetcher implements LockFileFetcher {
       //     fetch falls back to the cloned default-branch HEAD if it 404s.
       if (isCommitSha && checkoutTarget) {
         try {
-          await runGit(
-            ['-C', tempDir, ...gitConfigArgs, 'fetch', '--depth=1', 'origin', checkoutTarget],
-            {
-              env: gitSshCommand ? { GIT_SSH_COMMAND: gitSshCommand } : undefined,
-              deadline,
-            },
-          );
+          await runGit(['-C', tempDir, 'fetch', '--depth=1', 'origin', checkoutTarget], {
+            auth,
+            deadline,
+          });
         } catch (err) {
           logger.warn('Universal-git SHA fetch failed; falling back to default-branch HEAD', {
             repoIdentifier,
@@ -207,12 +199,9 @@ export class UniversalGitLockFileFetcher implements LockFileFetcher {
 
       // 4) `git checkout <ref>` (or default) — now populates blobs in
       //    `.kici/**` only.
-      const checkoutArgs = ['-C', tempDir, ...gitConfigArgs, 'checkout'];
+      const checkoutArgs = ['-C', tempDir, 'checkout'];
       if (checkoutTarget) checkoutArgs.push(checkoutTarget);
-      await runGit(checkoutArgs, {
-        env: gitSshCommand ? { GIT_SSH_COMMAND: gitSshCommand } : undefined,
-        deadline,
-      });
+      await runGit(checkoutArgs, { auth, deadline });
 
       const lockPath = join(tempDir, LOCK_FILE_PATH_IN_REPO);
       let fileInfo;
@@ -263,14 +252,20 @@ export class UniversalGitLockFileFetcher implements LockFileFetcher {
  */
 async function runGit(
   args: string[],
-  opts: { deadline: number; env?: Record<string, string> },
+  opts: { deadline: number; auth?: GitAuthEnv },
 ): Promise<void> {
   const remaining = opts.deadline - Date.now();
   if (remaining < 1_000) {
     throw new Error('Universal-git lock-file fetch exceeded overall deadline');
   }
   const timeout = Math.min(remaining, GIT_COMMAND_TIMEOUT_MS);
-  await execFileP('git', args, { timeout, env: nonInteractiveGitEnv(opts.env) });
+  await execFileP('git', args, { timeout, env: nonInteractiveGitEnv(opts.auth) });
+}
+
+/** The source credential, as git reads it from the environment. */
+interface GitAuthEnv {
+  gitSshCommand?: string;
+  extraHeader?: string;
 }
 
 /**
@@ -278,16 +273,26 @@ async function runGit(
  * foreground process git prompts on the terminal, and the prompt waits until
  * the command timeout. An askpass program from the session runs before that
  * prompt, and a credential manager can open its own dialog.
+ *
+ * The Basic header goes after any inherited `GIT_CONFIG_COUNT` entries, never
+ * into a `-c` flag: any local user can read the argv in `/proc/<pid>/cmdline`,
+ * and an exec error quotes it.
  */
-function nonInteractiveGitEnv(extra: Record<string, string> | undefined): NodeJS.ProcessEnv {
+function nonInteractiveGitEnv(auth: GitAuthEnv | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    ...extra,
     GIT_TERMINAL_PROMPT: '0',
     GCM_INTERACTIVE: 'never',
   };
   delete env.GIT_ASKPASS;
   delete env.SSH_ASKPASS;
+  if (auth?.gitSshCommand) env.GIT_SSH_COMMAND = auth.gitSshCommand;
+  if (auth?.extraHeader) {
+    const index = Number(env.GIT_CONFIG_COUNT ?? 0);
+    env[`GIT_CONFIG_KEY_${index}`] = 'http.extraHeader';
+    env[`GIT_CONFIG_VALUE_${index}`] = auth.extraHeader;
+    env.GIT_CONFIG_COUNT = String(index + 1);
+  }
   return env;
 }
 

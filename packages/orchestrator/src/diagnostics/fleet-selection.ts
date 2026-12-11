@@ -32,7 +32,9 @@ function selectorMatchesNode(selector: string, node: FleetTopologyNode): boolean
 /**
  * No selectors -> every orchestrator gets `{ all: true }`. Otherwise an orchestrator is included
  * only if it or one of its agents/workers matches, carrying exactly the matched agent ids and
- * worker instanceIds; one with no matches is omitted (branch pruned, no request issued).
+ * worker instanceIds; one with no matches is omitted (branch pruned, no request issued). A
+ * wholesale match takes the orchestrator's workers with it, and every included worker is listed
+ * on its parent, so the collector reaches it.
  */
 export function resolveSelection(
   topology: FleetTopology,
@@ -70,5 +72,29 @@ export function resolveSelection(
     }
   }
 
+  linkSelectedWorkers(orchestrators, map);
   return map;
+}
+
+function linkSelectedWorkers(orchestrators: FleetTopologyNode[], map: ResolvedSelectionMap): void {
+  const workers = orchestrators.flatMap((n) =>
+    n.role === 'worker' && n.parentId !== null ? [{ id: n.id, parentId: n.parentId }] : [],
+  );
+
+  for (const w of workers) {
+    if (map.get(w.parentId)?.all && !map.has(w.id)) {
+      map.set(w.id, { all: true, agentIds: [], workerInstanceIds: [] });
+    }
+  }
+
+  for (const w of workers) {
+    if (!map.has(w.id)) continue;
+    const parent = map.get(w.parentId);
+    if (parent?.all) continue;
+    if (!parent) {
+      map.set(w.parentId, { all: false, agentIds: [], workerInstanceIds: [w.id] });
+    } else if (!parent.workerInstanceIds.includes(w.id)) {
+      parent.workerInstanceIds.push(w.id);
+    }
+  }
 }

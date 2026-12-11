@@ -295,10 +295,10 @@ describe('handleApprovalComment', () => {
     expect(onWorkflowRelease).not.toHaveBeenCalled();
   });
 
-  it('does NOT cancel the run when a rejected hold is job-scoped', async () => {
+  it('FAILS the job, rather than cancelling the run, when a rejected hold is job-scoped', async () => {
     // The control for the case above: a job-scoped hold owns no stored workflow
-    // context and no run-wide cancellation, so rejecting one must leave the run
-    // alone. Without it the assertion above would pass on a handler that
+    // context, so it ends its job the way its expiry does, through
+    // `onJobReject`. Without it the assertion above would pass on a handler that
     // cancelled every rejection.
     const store = createMockHeldRunStore();
     store.listPendingSecurityHoldsForPr.mockResolvedValue([
@@ -314,15 +314,81 @@ describe('handleApprovalComment', () => {
       },
     ]);
     const onWorkflowReject = vi.fn().mockResolvedValue(true);
+    const onJobReject = vi.fn().mockResolvedValue(undefined);
 
     const result = await handleApprovalComment({
       ...createBaseParams({ commentBody: '/kici reject', heldRunStore: store }),
       onWorkflowReject,
+      onJobReject,
     });
 
     expect(result.handled).toBe(true);
     expect(store.reject).toHaveBeenCalledTimes(1);
     expect(onWorkflowReject).not.toHaveBeenCalled();
+    // fails-when: the job arm has no delegate, so the run waits forever on the job.
+    expect(onJobReject).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'hold-1', run_id: 'run-1' }),
+      'Approval rejected for job hold: Rejected by alice via /kici reject',
+    );
+  });
+
+  it('ends each job when one command rejects two job holds of one run', async () => {
+    const store = createMockHeldRunStore();
+    const jobHold = (id: string, jobId: string) => ({
+      id,
+      run_id: 'run-1',
+      job_id: jobId,
+      queue_type: 'security',
+      status: 'pending',
+      hold_scope: HoldScope.enum.job,
+      trigger_source: TriggerSource.enum.context,
+      step_index: null,
+    });
+    store.listPendingSecurityHoldsForPr.mockResolvedValue([
+      jobHold('hold-1', 'build'),
+      jobHold('hold-2', 'test'),
+    ]);
+    const onJobReject = vi.fn().mockResolvedValue(undefined);
+
+    await handleApprovalComment({
+      ...createBaseParams({ commentBody: '/kici reject', heldRunStore: store }),
+      onJobReject,
+    });
+
+    expect(store.reject).toHaveBeenCalledTimes(2);
+    // fails-when: a per-run dedupe ends only the first job, so the run waits forever on
+    // the second. The tracker finalizes the run once, when its last job ends.
+    expect(onJobReject.mock.calls.map(([hold]) => (hold as { job_id: string }).job_id)).toEqual([
+      'build',
+      'test',
+    ]);
+  });
+
+  it('does not end a job through the job arm for a workflow-scoped reject', async () => {
+    const store = createMockHeldRunStore();
+    store.listPendingSecurityHoldsForPr.mockResolvedValue([
+      {
+        id: 'hold-1',
+        run_id: 'run-1',
+        job_id: SECURITY_HOLD_JOB_IDS.fork_pr,
+        queue_type: 'security',
+        status: 'pending',
+        hold_scope: HoldScope.enum.workflow,
+        trigger_source: TriggerSource.enum.context,
+        step_index: null,
+      },
+    ]);
+    const onJobReject = vi.fn().mockResolvedValue(undefined);
+    const onWorkflowReject = vi.fn().mockResolvedValue(true);
+
+    await handleApprovalComment({
+      ...createBaseParams({ commentBody: '/kici reject', heldRunStore: store }),
+      onJobReject,
+      onWorkflowReject,
+    });
+
+    expect(onWorkflowReject).toHaveBeenCalledTimes(1);
+    expect(onJobReject).not.toHaveBeenCalled();
   });
 
   it('still approves when no resume handler is wired', async () => {
@@ -626,19 +692,23 @@ describe('handleApprovalComment', () => {
 
     it('still posts for a rejected JOB-scoped security hold', async () => {
       // Its own call site posted the pending check when a context protection
-      // rule held the job for security, and no delegate exists for a job-scoped
-      // rejection — so this handler remains the only writer for it.
+      // rule held the job for security. The job failure completes only the run's
+      // `kici/` checks, so this handler remains the only writer for it.
       const store = storeWithHold(HoldScope.enum.job, 'build (18)');
       const poster = makePoster();
       const onWorkflowReject = vi.fn().mockResolvedValue(true);
+      const onJobReject = vi.fn().mockResolvedValue(undefined);
 
       await handleApprovalComment({
         ...createBaseParams({ commentBody: '/kici reject', heldRunStore: store }),
         resolvePoster: () => poster,
         onWorkflowReject,
+        onJobReject,
       });
 
       expect(onWorkflowReject).not.toHaveBeenCalled();
+      // breaks-if-wrong: failing the job must not stand in for the check post.
+      expect(onJobReject).toHaveBeenCalledTimes(1);
       expect(poster.postCheckStatus).toHaveBeenCalledTimes(1);
       // Same conclusion the workflow-scoped rejection reaches — one user
       // action, one verdict.

@@ -16,6 +16,7 @@ import type { ReleaseSignal } from '../contexts/held-runs.js';
 import type { ProcessingDeps } from '../pipeline/processor.js';
 import { rejectWorkflow } from '../pipeline/resume-workflow.js';
 import type { HeldRunReleaseWiring } from '../routes/admin-held-runs.js';
+import { endHeldJob } from './end-held-job.js';
 
 /** The subset of `createApp`'s deps this factory reads. */
 export interface HeldRunReleaseInputs {
@@ -45,6 +46,18 @@ export function buildHeldRunRelease(
   if (!onJobRelease) return undefined;
   return {
     onJobRelease,
+    // A reject ends the held job the way the stale detector's expiry does. A
+    // bag with no tracker or database throws, so the decision's access-log
+    // entry says `error`.
+    onJobReject: async (hold, failureReason) => {
+      const { db, executionTracker } = buildProcessingDeps();
+      if (!executionTracker || !db) {
+        throw new Error(
+          `No execution tracker or database to fail job '${hold.job_id}' of run '${hold.run_id}' after its hold was rejected`,
+        );
+      }
+      await endHeldJob({ db, executionTracker }, hold, failureReason);
+    },
     ...(onWorkflowRelease && { onWorkflowRelease }),
     // A reject must cancel the run and drop the pending dispatch context, not
     // merely flip the row, or the run stays `held` forever with its context

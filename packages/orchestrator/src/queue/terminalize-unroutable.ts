@@ -1,5 +1,11 @@
 import { type Kysely, sql } from 'kysely';
-import { ExecutionJobStatus, formatLabelMatcher, type LabelMatcher } from '@kici-dev/engine';
+import {
+  ExecutionJobStatus,
+  formatLabelMatcher,
+  type InitFailure,
+  InitFailureCategory,
+  type LabelMatcher,
+} from '@kici-dev/engine';
 import { createLogger, toErrorMessage } from '@kici-dev/shared';
 import type { Database } from '../db/types.js';
 import type { ExecutionTracker } from '../reporting/execution-tracker.js';
@@ -228,6 +234,75 @@ function unroutableCause(
 }
 
 /**
+ * Write the terminal row of a job the run never registered.
+ *
+ * A precursor job (a deferred `__init__`, a `__build__`, a dynamic eval) gets
+ * its `execution_jobs` row from its first agent frame, so one that never
+ * reached an agent has none, and the guarded update in
+ * {@link terminalizeUnroutableJob} lands on nothing. The coordinator awaiting
+ * the precursor learns of its end only from this row
+ * (`PendingPrecursorDbWatcher` joins `dispatch_queue.id` to
+ * `execution_jobs.job_id`), so without it the dependent job never dispatches or
+ * fails, and the run stays open.
+ *
+ * No row is written when the job already has one under any id (it went terminal
+ * or started), or when the run has no row: a global eval round, which
+ * `pendingGlobalEvals` settles in process.
+ *
+ * @returns whether this call wrote the row.
+ */
+async function recordUnregisteredJob(
+  db: Kysely<Database>,
+  job: ExpiredJobInfo,
+  status: ExecutionJobStatus,
+  errorMessage: string,
+): Promise<boolean> {
+  const run = await db
+    .selectFrom('execution_runs')
+    .select(['routing_key'])
+    .where('run_id', '=', sql<string>`${job.runId}::uuid`)
+    .executeTakeFirst();
+  if (!run) return false;
+
+  const registered = await db
+    .selectFrom('execution_jobs')
+    .select(['job_id'])
+    .where('run_id', '=', sql<string>`${job.runId}::uuid`)
+    .where('job_name', '=', job.jobName)
+    .executeTakeFirst();
+  if (registered) return false;
+
+  const queued = await db
+    .selectFrom('dispatch_queue')
+    .select(['workflow_name'])
+    .where('id', '=', job.id)
+    .executeTakeFirst();
+
+  const initFailure: InitFailure = {
+    scope: 'job',
+    category: InitFailureCategory.enum.no_agent,
+    message: errorMessage,
+    jobName: job.jobName,
+  };
+  const result = await db
+    .insertInto('execution_jobs')
+    .values({
+      run_id: job.runId,
+      job_id: job.id,
+      job_name: job.jobName,
+      workflow_name: queued?.workflow_name ?? null,
+      routing_key: run.routing_key,
+      status,
+      completed_at: new Date(),
+      error_message: errorMessage,
+      init_failure: JSON.stringify(initFailure),
+    })
+    .onConflict((oc) => oc.columns(['run_id', 'job_id']).doNothing())
+    .executeTakeFirst();
+  return Number(result.numInsertedOrUpdatedRows ?? 0n) > 0;
+}
+
+/**
  * Settle one never-dispatched job: write the terminal status locally, surface
  * the reason at run level, forward to Platform, and resolve its check run.
  *
@@ -263,7 +338,9 @@ export async function terminalizeUnroutableJob(
       .where('status', 'in', [ExecutionJobStatus.enum.pending, ExecutionJobStatus.enum.queued])
       .executeTakeFirst();
 
-    if (!ejResult.numUpdatedRows || ejResult.numUpdatedRows === 0n) return null;
+    if (!ejResult.numUpdatedRows || ejResult.numUpdatedRows === 0n) {
+      if (!(await recordUnregisteredJob(deps.db, job, status, errorMessage))) return null;
+    }
 
     // Surface the provisioning error (or the unroutable message, the only
     // statement of WHICH selectors went unmatched) as the run-level failure

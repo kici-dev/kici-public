@@ -173,6 +173,83 @@ describe('S3LogStorage buffered streaming segments (appendStreaming)', () => {
     expect(fake.puts.length).toBe(1);
     expect(fake.puts[0].Key).toMatch(/step-0\.log\/seg-000001$/);
   });
+
+  describe('a finalize while the key still gets appends', () => {
+    const path = 'executions/r/job-a/step-0.log';
+    const locksOf = (store: unknown) => (store as { locks: Map<string, unknown> }).locks;
+
+    /** Hold the next PutObject until `release`; `held` turns true when it arrives. */
+    function holdNextPut(fake: FakeS3) {
+      const send = fake.send.bind(fake);
+      const gate = { held: false, release: () => {} };
+      let armed = true;
+      fake.send = async (command) => {
+        if (armed && command.constructor.name === 'PutObjectCommand') {
+          armed = false;
+          gate.held = true;
+          await new Promise<void>((resolve) => {
+            gate.release = resolve;
+          });
+        }
+        return send(command);
+      };
+      return gate;
+    }
+
+    /**
+     * Finalize while append B queues behind it, hold B at its put, then append C. With
+     * `dropChain`, the test drops the key's chain after the finalize, as an unconditional
+     * delete would.
+     */
+    async function finalizeUnderQueuedAppend(opts: { dropChain: boolean }) {
+      const { store, fake } = makeStore({ flushBytes: 1, flushMs: 60_000 });
+      await store.appendStreaming(path, 'A\n');
+      const gate = holdNextPut(fake);
+
+      const finalized = store.finalize(path);
+      const appendB = store.appendStreaming(path, 'B\n');
+      await finalized;
+      if (opts.dropChain) locksOf(store).delete(path);
+      await vi.waitFor(() => expect(gate.held).toBe(true));
+      const appendC = store.appendStreaming(path, 'C\n');
+      await new Promise((resolve) => setImmediate(resolve));
+      gate.release();
+      await Promise.all([appendB, appendC]);
+
+      const keys = fake.puts.map((p) => p.Key);
+      return {
+        uniqueKeys: new Set(keys).size === keys.length,
+        data: (await store.read(path)).data,
+      };
+    }
+
+    it('keeps an append queued behind the finalize ahead of a later append', async () => {
+      // fails-when: the finalize drops the chain that B now owns, so C starts a fresh chain,
+      // seals B's buffer under B's pending segment number, and B's put overwrites it.
+      expect(await finalizeUnderQueuedAppend({ dropChain: false })).toEqual({
+        uniqueKeys: true,
+        data: 'A\nB\nC\n',
+      });
+    });
+
+    it('loses a segment when the chain is dropped under a queued append', async () => {
+      // The scenario above can fail: with the chain gone, B and C share a segment number.
+      expect(await finalizeUnderQueuedAppend({ dropChain: true })).not.toEqual({
+        uniqueKeys: true,
+        data: 'A\nB\nC\n',
+      });
+    });
+
+    it('still drops its own chain entry when nothing queued behind it', async () => {
+      const { store } = makeStore({ flushBytes: 1_000_000, flushMs: 60_000 });
+      await store.appendStreaming(path, 'A\n');
+      expect(locksOf(store).has(path)).toBe(true);
+      await store.finalize(path);
+      // breaks-if-wrong: the lock map must not keep one entry per finalized step forever.
+      expect(locksOf(store).has(path)).toBe(false);
+      expect((await store.read(path)).data).toBe('A\n');
+    });
+  });
 });
 
 describe('S3LogStorage append() single-shot durability (v1-revert guard)', () => {

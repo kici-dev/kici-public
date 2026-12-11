@@ -15,6 +15,7 @@ import {
   AccessLogSource,
   ExecutionRunStatus,
   TERMINAL_RUN_STATES,
+  TestTriggerStatus,
   stringifyActor,
 } from '@kici-dev/engine';
 import { createLogger } from '@kici-dev/shared';
@@ -98,76 +99,114 @@ export interface TestTriggerPayload {
   runId: string;
   /** One entry per matched workflow, each its own run. Absent for a shared run. */
   runs?: TestTriggeredRun[];
-  status: 'accepted' | 'rejected';
+  status: TestTriggerStatus;
   reason?: string;
   jobIds: string[];
   /** User-visible warnings on acceptance (e.g. skipped non-test bound environments). */
   warnings?: string[];
 }
 
+/** The overlay of an upload: where the agent downloads it, and the key pair that decrypts it. */
+interface UploadOverlay {
+  overlay?: { tarballUrl: string; cliPublicKey: string; orchestratorPrivateKey: string };
+  /** The commit the upload was built from. */
+  uploadSha?: string;
+}
+
+/**
+ * Resolve the overlay a trigger names. A trigger without `uploadId` has none.
+ * A trigger that names an upload the orchestrator cannot serve is refused,
+ * because running without the overlay would run the committed tree instead of
+ * the developer's working tree.
+ */
+async function resolveUploadOverlay(
+  msg: TestRelayTriggerRequest,
+  deps: TestRelayHandlerDeps,
+): Promise<UploadOverlay | { rejected: string }> {
+  const { uploadId } = msg;
+  if (!uploadId) return {};
+  // The overlay decrypts with the CLI's ephemeral X25519 `cliPublicKey` plus the
+  // upload's stored private key — never `encryptedSecretsKey`, which keys only
+  // the optional secrets blob and is absent on runs with no secrets.
+  const cliPublicKey = msg.cliPublicKey;
+  if (!cliPublicKey) {
+    return {
+      rejected:
+        `Upload ${uploadId} has no overlay key (cliPublicKey), so the orchestrator cannot ` +
+        'decrypt the working tree. Upgrade kici and run again.',
+    };
+  }
+  if (!deps.cacheStorage) {
+    return {
+      rejected:
+        `Upload ${uploadId} cannot be read: this orchestrator has no object storage ` +
+        'configured, so `kici run remote` is unavailable.',
+    };
+  }
+  const upload = await deps.db
+    .selectFrom('test_uploads')
+    .select(['storage_key', 'encryption_private_key', 'sha', 'expires_at'])
+    .where('upload_id', '=', uploadId)
+    .executeTakeFirst();
+  if (!upload?.encryption_private_key) {
+    return {
+      rejected: `Upload ${uploadId} does not exist on this orchestrator. Run the command again to upload the working tree.`,
+    };
+  }
+  if (upload.expires_at.getTime() <= Date.now()) {
+    return {
+      rejected: `Upload ${uploadId} has expired. Run the command again to upload the working tree.`,
+    };
+  }
+  // A pure stat: initMeta() would create metadata for a missing tarball on the
+  // filesystem backend, and throws NoSuchKey on S3.
+  if ((await deps.cacheStorage.getObjectSize(upload.storage_key)) === null) {
+    return {
+      rejected: `Upload ${uploadId} has no tarball in object storage. Run the command again to upload the working tree.`,
+    };
+  }
+  // Presigned uploads set no S3 metadata, which getUrl() requires.
+  await deps.cacheStorage.initMeta(upload.storage_key);
+  const tarballUrl = await deps.cacheStorage.getUrl(upload.storage_key);
+  if (!tarballUrl) {
+    return {
+      rejected: `Upload ${uploadId} has no download URL in object storage. Run the command again to upload the working tree.`,
+    };
+  }
+  return {
+    overlay: { tarballUrl, cliPublicKey, orchestratorPrivateKey: upload.encryption_private_key },
+    ...(upload.sha && { uploadSha: upload.sha }),
+  };
+}
+
 /**
  * Resolve the overlay tarball URL + decryption keys from the upload record, then
  * run the existing `processTestTrigger` pipeline with `routingKey = remote:<orgId>`.
+ * A trigger that names an upload the orchestrator cannot serve is refused with
+ * a `reason`, and never reaches the pipeline.
  * The developer's PAT identity is written to `access_log` (`run.trigger`).
  */
 export async function handleTestTrigger(
   msg: TestRelayTriggerRequest,
   deps: TestRelayHandlerDeps,
 ): Promise<TestTriggerPayload> {
-  // The overlay decrypts with the CLI's ephemeral X25519 `cliPublicKey` plus the
-  // upload's stored private key — never `encryptedSecretsKey`, which keys only
-  // the optional secrets blob and is absent on runs with no secrets.
-  const cliPublicKey = msg.cliPublicKey;
-  let uploadSha: string | undefined;
-  let resolvedOverlay:
-    { tarballUrl: string; cliPublicKey: string; orchestratorPrivateKey: string } | undefined;
-
-  if (msg.uploadId && cliPublicKey && deps.cacheStorage) {
-    const upload = await deps.db
-      .selectFrom('test_uploads')
-      .select(['storage_key', 'encryption_private_key', 'sha'])
-      .where('upload_id', '=', msg.uploadId)
-      .executeTakeFirst();
-
-    uploadSha = upload?.sha ?? undefined;
-    if (upload?.storage_key && upload.encryption_private_key) {
-      // Presigned uploads set no S3 metadata, which getUrl() requires.
-      await deps.cacheStorage.initMeta(upload.storage_key);
-      const tarballUrl = await deps.cacheStorage.getUrl(upload.storage_key);
-      if (tarballUrl) {
-        resolvedOverlay = {
-          tarballUrl,
-          cliPublicKey,
-          orchestratorPrivateKey: upload.encryption_private_key,
-        };
-      }
-    }
-  }
-
-  const result = await processTestTrigger(
-    {
-      fixtureId: msg.fixtureId,
-      event: msg.event,
-      routingKey: msg.routingKey,
+  const upload = await resolveUploadOverlay(msg, deps);
+  let result: Awaited<ReturnType<typeof processTestTrigger>>;
+  if ('rejected' in upload) {
+    logger.warn('Test trigger refused: its upload cannot be served', {
       uploadId: msg.uploadId,
-      ...(uploadSha && { uploadSha }),
-      resolvedOverlay,
-      secrets: msg.secrets,
-      encryptedSecrets: msg.encryptedSecrets,
-      encryptedSecretsKey: msg.encryptedSecretsKey,
-      workflowName: msg.workflowName,
-      inlineLockFile: msg.inlineLockFile,
-      fullRepo: msg.fullRepo,
-      checkMode: msg.checkMode,
-      target: msg.target,
-      dispatchInputs: msg.dispatchInputs,
-      ...(msg.acceptsMultipleRuns && { acceptsMultipleRuns: true }),
+      reason: upload.rejected,
       requestId: msg.requestId,
-      // Attribution, not authorization: see `handleTestRunStatus`.
-      actor: msg.actor,
-    },
-    deps,
-  );
+    });
+    result = {
+      runId: randomUUID(),
+      status: TestTriggerStatus.enum.rejected,
+      reason: upload.rejected,
+      jobIds: [],
+    };
+  } else {
+    result = await triggerWithOverlay(msg, deps, upload);
+  }
 
   // One access-log row per run, so each run's trail names who triggered it.
   const runIds = result.runs?.length ? result.runs.map((r) => r.runId) : [result.runId];
@@ -184,7 +223,7 @@ export async function handleTestTrigger(
           target: { type: 'run', id: runId },
           requestId: msg.requestId,
           source: deps.accessLogSource ?? AccessLogSource.enum.platform_proxy,
-          outcome: result.status === 'accepted' ? 'allowed' : 'denied',
+          outcome: result.status === TestTriggerStatus.enum.accepted ? 'allowed' : 'denied',
           ...(result.reason ? { errorMessage: result.reason } : {}),
         }),
       { requestId: msg.requestId, runId },
@@ -199,6 +238,37 @@ export async function handleTestTrigger(
     jobIds: result.jobIds,
     ...(result.warnings?.length ? { warnings: result.warnings } : {}),
   };
+}
+
+/** Run the trigger through `processTestTrigger` with the resolved overlay. */
+function triggerWithOverlay(
+  msg: TestRelayTriggerRequest,
+  deps: TestRelayHandlerDeps,
+  upload: UploadOverlay,
+): ReturnType<typeof processTestTrigger> {
+  return processTestTrigger(
+    {
+      fixtureId: msg.fixtureId,
+      event: msg.event,
+      routingKey: msg.routingKey,
+      ...(upload.uploadSha && { uploadSha: upload.uploadSha }),
+      resolvedOverlay: upload.overlay,
+      secrets: msg.secrets,
+      encryptedSecrets: msg.encryptedSecrets,
+      encryptedSecretsKey: msg.encryptedSecretsKey,
+      workflowName: msg.workflowName,
+      inlineLockFile: msg.inlineLockFile,
+      fullRepo: msg.fullRepo,
+      checkMode: msg.checkMode,
+      target: msg.target,
+      dispatchInputs: msg.dispatchInputs,
+      ...(msg.acceptsMultipleRuns && { acceptsMultipleRuns: true }),
+      requestId: msg.requestId,
+      // Attribution, not authorization: see `handleTestRunStatus`.
+      actor: msg.actor,
+    },
+    deps,
+  );
 }
 
 export interface TestRunStatusPayload {

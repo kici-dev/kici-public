@@ -3,7 +3,7 @@ title: Approval gates
 description: Pause a workflow for human sign-off at step, job, or workflow granularity with approval
 ---
 
-An **approval gate** pauses execution until an authorized person approves it. Execution resumes from exactly where it paused; a rejection (or an expired hold) fails the run.
+An **approval gate** pauses execution until an authorized person approves it. Execution resumes from exactly where it paused. A rejected step or job gate fails its step or job, and the run fails when its other jobs end. A rejected workflow gate cancels the run before any job starts. An expired gate fails its step or job the same way, and an expired workflow gate fails the run.
 
 You declare a gate in your workflow with `approval`. It is available at three levels of granularity:
 
@@ -91,7 +91,7 @@ approval: {
 | `reason`    | `string`              | A human-readable label shown in the dashboard queue and the held-for-approval status check.                                                                                                                      |
 | `timeout`   | `number`              | Per-gate expiry in **seconds**, overriding the org default. Must be a **positive integer** number of seconds; a non-positive or non-finite value is rejected at compile time. On expiry the element is rejected. |
 
-When `timeout` is omitted, the gate uses the org's default approval expiry (set by the operator). On expiry, the held element is rejected and the run fails — see [expiry](../operator/approvals.md#expiry).
+When `timeout` is omitted, the gate uses the org's default approval expiry (set by the operator). On expiry, the gate fails its step or job, and the run fails when its other jobs end. An expired workflow gate fails the run. See [expiry](../operator/approvals.md#expiry).
 
 A `timeout` that is zero, negative, or non-finite (for example a computed `minutes * 60` where `minutes` is `0`) fails `kici compile` with a clear author-facing error, so a misconfigured gate can never silently expire the moment it is created. If an orchestrator ever receives such a value from a hand-edited lock file, the run fails fast with an **Approval gate misconfigured** init-failure rather than dispatching ungated.
 
@@ -227,7 +227,7 @@ kici approve <run-id> --job deploy --hold-type security
 
 Pass `--hold <id>` when the command's error lists two holds that `--hold-type` still cannot separate. The pull request's `KiCI Security` check stays pending until both holds have ended, and its description names the second gate and the permission that clears it.
 
-Each hold carries its own expiry, so the run fails when the **first** one runs out.
+Each hold carries its own expiry, so the job fails when the **first** one runs out. The run fails when its other jobs end.
 
 ### Inline approval and `--approve-all` in `kici run remote`
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ApprovalDecision } from '@kici-dev/engine';
+import { ApprovalDecision, TestTriggerStatus } from '@kici-dev/engine';
 import {
   DirectApiUnavailableError,
   DirectRunClient,
@@ -88,7 +88,14 @@ describe('DirectRunClient errors', () => {
 
   it('surfaces the reason of a rejected trigger', async () => {
     stubFetch(
-      json({ runId: 'r', status: 'rejected', reason: 'context does not allow test runs' }, 422),
+      json(
+        {
+          runId: 'r',
+          status: TestTriggerStatus.enum.rejected,
+          reason: 'context does not allow test runs',
+        },
+        422,
+      ),
     );
     await expect(
       client().trigger({

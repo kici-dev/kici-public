@@ -16,6 +16,7 @@
  */
 import {
   HoldScope,
+  StepApprovalOutcome,
   TriggerSource,
   approvalTimeoutSecondsSchema,
   type ApprovalRequirement,
@@ -27,9 +28,6 @@ import type { AccessLogWriter } from '../audit/access-log.js';
 import { runDetached } from '../helpers/run-detached.js';
 
 const logger = createLogger({ prefix: 'step-approval-bridge' });
-
-/** Outcome relayed back to the waiting agent. */
-export type StepApprovalOutcome = 'approved' | 'rejected' | 'expired';
 
 /** A single in-flight step-approval wait. */
 interface PendingStepApproval {
@@ -87,7 +85,7 @@ export class StepApprovalBridge {
       !approvalTimeoutSecondsSchema.safeParse(req.timeoutSeconds).success
     ) {
       return {
-        outcome: 'rejected',
+        outcome: StepApprovalOutcome.enum.rejected,
         reason: `approval timeout must be a positive integer number of seconds, got ${req.timeoutSeconds}`,
       };
     }

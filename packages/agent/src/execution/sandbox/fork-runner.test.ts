@@ -184,6 +184,33 @@ describe('fork-runner cancel state machine', () => {
     expect(result.status).toBe('cancelled');
   });
 
+  it('a second graceful cancel while cancelling keeps the grace period', async () => {
+    const mod = await importForkRunner();
+    const execOpts = createMockExecOptions();
+    const handle = mod.createForkRunner({ runnerPath: '/test/runner.js', env: {} }, execOpts);
+
+    mockChild.simulateIpc({ type: 'ready' });
+
+    handle.cancel(false);
+    vi.mocked(mockChild.kill).mockClear();
+    mockChild.sentMessages.length = 0;
+
+    // fails-when: a repeated graceful cancel escalates — the job runner delivers
+    // one through the abort signal and one through the sandbox abort, so the
+    // cancel hooks never got their grace period.
+    handle.cancel(false);
+    expect(mockChild.kill).not.toHaveBeenCalled();
+    expect(mockChild.sentMessages).toEqual([]);
+
+    // breaks-if-wrong: force still escalates from cancelling.
+    handle.cancel(true);
+    expect(mockChild.kill).toHaveBeenCalledWith('SIGKILL');
+
+    mockChild.simulateExit(null, 'SIGKILL');
+    const result = await handle.result;
+    expect(result.status).toBe('cancelled');
+  });
+
   it('transitions directly to force_killing when cancel(force=true) called from running', async () => {
     const mod = await importForkRunner();
     const execOpts = createMockExecOptions();
@@ -371,6 +398,152 @@ describe('fork-runner cancel state machine', () => {
 
     mockChild.simulateIpc({ type: 'job.complete', status: 'failed', stepResults: [] });
     await handle.result;
+  });
+
+  /** Graceful cancel, then the grace timer: the abort goes out, no SIGTERM, SIGKILL at 30s. */
+  async function expectAbortWithoutSigterm(
+    handle: { cancel: (force: boolean) => void; result: Promise<unknown> },
+    child: ReturnType<typeof createMockChild>,
+  ): Promise<void> {
+    child.simulateIpc({ type: 'ready' });
+    handle.cancel(false);
+
+    expect(child.sentMessages.find((m) => m.type === 'abort')).toEqual({
+      type: 'abort',
+      force: false,
+    });
+    expect(child.kill).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(29_900);
+    expect(child.kill).not.toHaveBeenCalled();
+    // breaks-if-wrong: the grace timer still escalates when the runner never exits.
+    vi.advanceTimersByTime(200);
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+
+    child.simulateExit(null, 'SIGKILL');
+    await handle.result;
+  }
+
+  it('under bwrap, a graceful cancel sends only the IPC abort, then SIGKILL after the grace period', async () => {
+    vi.useFakeTimers();
+    try {
+      const mod = await importForkRunner();
+      const handle = mod.createForkRunner(
+        { runnerPath: '/test/runner.js', env: {}, useBwrap: true },
+        createMockExecOptions(),
+      );
+      // fails-when: the agent SIGTERMs the bwrap process, which dies and takes
+      // the runner with it (--die-with-parent) before the cancel hooks run.
+      await expectAbortWithoutSigterm(handle, mockChild);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('on Windows, a graceful cancel sends only the IPC abort, then SIGKILL after the grace period', async () => {
+    vi.useFakeTimers();
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const mod = await importForkRunner();
+      const handle = mod.createForkRunner(
+        { runnerPath: '/test/runner.js', env: {} },
+        createMockExecOptions(),
+      );
+      // fails-when: the agent sends SIGTERM on win32, where kill('SIGTERM') is a
+      // hard kill, so the runner dies before its cancel hooks run.
+      await expectAbortWithoutSigterm(handle, mockChild);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      vi.useRealTimers();
+    }
+  });
+
+  describe("the job's gracePeriod", () => {
+    function optionsWithGrace(gracePeriod: unknown): JobExecutionOptions {
+      const opts = createMockExecOptions();
+      (opts.dispatch.jobConfig as Record<string, unknown>).gracePeriod = gracePeriod;
+      return opts;
+    }
+
+    async function sigkillAfterMs(
+      execOpts: JobExecutionOptions,
+      cancel: (h: { cancel: (force: boolean, ms?: number) => void }) => void,
+      maxGracePeriodMs?: number,
+    ): Promise<number> {
+      vi.useFakeTimers();
+      mockChild = createMockChild();
+      mockFork.mockReturnValue(mockChild);
+      try {
+        const mod = await importForkRunner();
+        const handle = mod.createForkRunner(
+          {
+            runnerPath: '/test/runner.js',
+            env: {},
+            ...(maxGracePeriodMs !== undefined && { maxGracePeriodMs }),
+          },
+          execOpts,
+        );
+        mockChild.simulateIpc({ type: 'ready' });
+        cancel(handle);
+        let elapsed = 0;
+        while (!vi.mocked(mockChild.kill).mock.calls.some(([s]) => s === 'SIGKILL')) {
+          if (elapsed > 120_000) throw new Error('no SIGKILL within 120s');
+          vi.advanceTimersByTime(100);
+          elapsed += 100;
+        }
+        mockChild.simulateExit(null, 'SIGKILL');
+        await handle.result;
+        return elapsed;
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it('bounds the grace timer of a graceful cancel', async () => {
+      // fails-when: the agent ignores the job's gracePeriod (5s) and waits 30s.
+      expect(await sigkillAfterMs(optionsWithGrace(5), (h) => h.cancel(false))).toBe(5_000);
+    });
+
+    it('is capped by the agent maximum', async () => {
+      expect(await sigkillAfterMs(optionsWithGrace(60), (h) => h.cancel(false))).toBe(30_000);
+      expect(await sigkillAfterMs(optionsWithGrace(20), (h) => h.cancel(false), 10_000)).toBe(
+        10_000,
+      );
+    });
+
+    it('defaults to 30s when the job sets none or an invalid value', async () => {
+      // breaks-if-wrong: a job without gracePeriod keeps the 30s default.
+      expect(await sigkillAfterMs(createMockExecOptions(), (h) => h.cancel(false))).toBe(30_000);
+      expect(await sigkillAfterMs(optionsWithGrace(-1), (h) => h.cancel(false))).toBe(30_000);
+      expect(await sigkillAfterMs(optionsWithGrace('5'), (h) => h.cancel(false))).toBe(30_000);
+    });
+
+    it('applies to the abort signal, and an explicit grace period overrides it', async () => {
+      const signalled = optionsWithGrace(3);
+      const controller = new AbortController();
+      signalled.signal = controller.signal;
+      expect(await sigkillAfterMs(signalled, () => controller.abort())).toBe(3_000);
+      expect(await sigkillAfterMs(optionsWithGrace(3), (h) => h.cancel(false, 8_000))).toBe(8_000);
+    });
+  });
+});
+
+describe('jobGracePeriodMs', () => {
+  it('converts the lock seconds to milliseconds', async () => {
+    const { jobGracePeriodMs } = await import('./fork-runner.js');
+    expect(jobGracePeriodMs({ gracePeriod: 60 })).toBe(60_000);
+    expect(jobGracePeriodMs({ gracePeriod: 0 })).toBe(0);
+    expect(jobGracePeriodMs({ gracePeriod: 1.5 })).toBe(1_500);
+  });
+
+  it('ignores an absent or invalid value', async () => {
+    const { jobGracePeriodMs } = await import('./fork-runner.js');
+    expect(jobGracePeriodMs({})).toBeUndefined();
+    expect(jobGracePeriodMs({ gracePeriod: -5 })).toBeUndefined();
+    expect(jobGracePeriodMs({ gracePeriod: Number.NaN })).toBeUndefined();
+    expect(jobGracePeriodMs({ gracePeriod: Infinity })).toBeUndefined();
+    expect(jobGracePeriodMs({ gracePeriod: '30' })).toBeUndefined();
   });
 });
 

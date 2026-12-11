@@ -10,6 +10,7 @@ import type {
   AptInitConfig,
   StepInput,
   InferJobOutputsFromSteps,
+  RunShorthandOutputs,
   StepContextWithNeeds,
 } from './types.js';
 import type { StepContext } from './context.js';
@@ -154,8 +155,8 @@ function validateCheckout(checkout: unknown, jobName: string): void {
  *
  * When the job declares `needs: [jobRef, …]`, the `run:` function's `ctx.needs`
  * is typed from the tuple — job references thread their inferred outputs, so
- * `ctx.needs.<job>.result.<field>` is checked (string / `{ name }` entries stay
- * loose). Outputs are inferred flat from the run function's return type.
+ * `ctx.needs.<job>.result.<step>.<field>` is checked (string / `{ name }`
+ * entries stay loose). Outputs are inferred by {@link RunShorthandOutputs}.
  */
 export function job<
   TName extends string,
@@ -168,19 +169,20 @@ export function job<
     run: TRun;
     steps?: undefined;
   },
-): Job<Awaited<ReturnType<TRun>>, TName>;
+): Job<RunShorthandOutputs<Awaited<ReturnType<TRun>>>, TName>;
 
 /**
  * Create a job with an explicit name; outputs inferred from the run shorthand.
  *
- * The `run:` shorthand infers a **flat** output shape from the run function's
- * return type (`job.result.<field>`), matching the runtime's single-step
- * flattening.
+ * The run function is the job's only step, `step-1`, so its return type lands
+ * under that name (`job.result['step-1'].<field>`), as the runtime keys it.
+ * The flat read `job.result.<field>` still compiles, but it is deprecated and
+ * always `undefined` at runtime.
  */
 export function job<TName extends string, TRun extends (ctx: StepContext) => Promise<any>>(
   name: TName,
   options: JobOptions & { run: TRun; steps?: undefined },
-): Job<Awaited<ReturnType<TRun>>, TName>;
+): Job<RunShorthandOutputs<Awaited<ReturnType<TRun>>>, TName>;
 
 /**
  * Create a job with an explicit name; outputs inferred from the steps tuple.
@@ -233,14 +235,14 @@ export function job<
     run: TRun;
     steps?: undefined;
   },
-): Job<Awaited<ReturnType<TRun>>>;
+): Job<RunShorthandOutputs<Awaited<ReturnType<TRun>>>>;
 
 /**
  * Create a job with auto-generated ID; outputs inferred from the run shorthand.
  */
 export function job<TRun extends (ctx: StepContext) => Promise<any>>(
   options: JobOptions & { run: TRun; steps?: undefined },
-): Job<Awaited<ReturnType<TRun>>>;
+): Job<RunShorthandOutputs<Awaited<ReturnType<TRun>>>>;
 
 /**
  * Create a job with auto-generated ID; outputs inferred from the steps tuple.

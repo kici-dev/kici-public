@@ -197,9 +197,9 @@ The org's approval expiry is one window, stored in seconds. You set it as a dura
 
 `kici-admin trust-policy show` prints the window as a duration, for example `72h` or `1h30m`.
 
-A job held twice carries **two** expiries, one per hold, and whichever comes first ends the hold and fails the run. The security half of such a job is a `context_trust` hold, on the context's one-hour default. The reviewer half defaults to the org's `approval_expiry_seconds`, which is 24 hours. So the run fails after an hour unless you raise the context's hold expiry.
+A job held twice carries **two** expiries, one per hold, and whichever comes first ends the hold and fails the job. The run fails when its other jobs end. The security half of such a job is a `context_trust` hold, on the context's one-hour default. The reviewer half defaults to the org's `approval_expiry_seconds`, which is 24 hours. So the job fails after an hour unless you raise the context's hold expiry.
 
-An expired hold is marked `expired`, its run fails with an expiry reason, and its checks are completed with a timeout explanation.
+An expired hold is marked `expired`. An expired job hold fails its job with an expiry reason, and the run fails when its other jobs end. An expired workflow hold fails the run with an expiry reason. The `KiCI Security` check of the hold is completed with a timeout explanation.
 
 ## Identity linking
 

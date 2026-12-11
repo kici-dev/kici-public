@@ -365,24 +365,12 @@ describe('settleSecurityHoldCheck', () => {
   });
 
   it('ignores the ending hold itself in the contention query', async () => {
-    // Mid-sweep the row is still `pending`, so without the exclusion every hold refuses itself.
+    // A row still read as `pending` must not refuse its own settlement.
     const postCheckStatus = poster();
     const result = await settleSecurityHoldCheck({
       db: makeDb({ contenders: [hold()] }),
       resolvePoster: () => ({ postCheckStatus }) as never,
       hold: hold(),
-      ...terminal,
-    });
-    expect(result.outcome).toBe(SecurityCheckSettlement.Posted);
-  });
-
-  it('ignores holds the caller names in excludeHoldIds', async () => {
-    const postCheckStatus = poster();
-    const result = await settleSecurityHoldCheck({
-      db: makeDb({ contenders: [hold({ id: 'hold-also-expiring' })] }),
-      resolvePoster: () => ({ postCheckStatus }) as never,
-      hold: hold(),
-      excludeHoldIds: ['hold-also-expiring'],
       ...terminal,
     });
     expect(result.outcome).toBe(SecurityCheckSettlement.Posted);

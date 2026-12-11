@@ -43,6 +43,67 @@ export type VerificationConfig =
   | NoneVerificationConfig;
 
 /**
+ * Parse a source row's `verification_method` + `verification_config` into a
+ * `VerificationConfig`. The orchestrator's direct generic route and the relay
+ * verifier both call it, so a source verifies the same way on either path.
+ *
+ * `api_key` is a stored method with no config shape of its own: `{ key, header }`
+ * is a bearer-token check on the named header. `pg` returns the JSONB column
+ * already parsed, while the INSERT path writes JSON text, so both arrive here.
+ *
+ * Throws on malformed JSON, a missing required field or an unknown method.
+ */
+export function parseVerificationConfig(
+  method: string,
+  rawConfig: string | Record<string, unknown>,
+): VerificationConfig {
+  const parsed: Record<string, unknown> =
+    typeof rawConfig === 'string' ? (JSON.parse(rawConfig) as Record<string, unknown>) : rawConfig;
+  const optionalHeader = (value: unknown) =>
+    typeof value === 'string' ? { headerName: value } : {};
+
+  switch (method) {
+    case 'hmac_sha256': {
+      const secret = parsed.secret;
+      if (typeof secret !== 'string' || secret.length === 0) {
+        throw new Error('hmac_sha256 verification_config missing string secret');
+      }
+      return { method: 'hmac_sha256', secret, ...optionalHeader(parsed.headerName) };
+    }
+    case 'bearer_token': {
+      const token = parsed.token;
+      if (typeof token !== 'string' || token.length === 0) {
+        throw new Error('bearer_token verification_config missing string token');
+      }
+      return { method: 'bearer_token', token, ...optionalHeader(parsed.headerName) };
+    }
+    case 'api_key': {
+      const key = parsed.key;
+      if (typeof key !== 'string' || key.length === 0) {
+        throw new Error('api_key verification_config missing string key');
+      }
+      return { method: 'bearer_token', token: key, ...optionalHeader(parsed.header) };
+    }
+    case 'ip_allowlist': {
+      const allowlist: unknown = parsed.allowlist;
+      if (!Array.isArray(allowlist)) {
+        throw new Error('ip_allowlist verification_config missing allowlist array');
+      }
+      // A non-string entry can never equal a client IP, so it allows nothing;
+      // the source's string entries keep working.
+      return {
+        method: 'ip_allowlist',
+        allowlist: allowlist.filter((entry): entry is string => typeof entry === 'string'),
+      };
+    }
+    case 'none':
+      return { method: 'none' };
+    default:
+      throw new Error(`unsupported verification_method: ${method}`);
+  }
+}
+
+/**
  * Verify a generic webhook request.
  *
  * @param headers - Request headers (lowercase keys)
@@ -67,8 +128,8 @@ export function verifyGenericWebhook(
     default: {
       // Compile-time exhaustiveness for the exported function: a new
       // VerificationMethod added without a case here fails to build. Unreachable
-      // via the relay path (parseGenericVerificationConfig throws first for an
-      // out-of-union method), so this throw never fires for a valid config.
+      // for a parsed config (parseVerificationConfig throws first for an
+      // unknown method), so this throw never fires for a valid config.
       const _exhaustive: never = config;
       throw new Error(
         `unsupported verification_method: ${String((_exhaustive as VerificationConfig).method)}`,

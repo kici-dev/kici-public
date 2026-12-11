@@ -173,6 +173,7 @@ describeWithTestDb<Database>(
           allowSelfApproval: true,
           resolveTriggererSub: async () => undefined,
           onJobRelease: vi.fn(async () => undefined),
+          onJobReject: vi.fn(async () => undefined),
           onWorkflowRelease,
           settleSecurityCheck,
         },

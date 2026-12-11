@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import {
   ExecutionTracker,
+  LOG_SEAL_TIMEOUT_MS,
   type ExecutionTrackerDeps,
   type ExecutionContext,
   type WorkflowRepoProvenance,
@@ -389,6 +390,7 @@ function createMockDb() {
                 currentWheres.push([c, o, v]);
                 return buildExecute();
               }),
+              limit: vi.fn(() => buildExecute()),
               // Row-set reads serve exactly one shape: every `execution_jobs` row of a run,
               // unfiltered — the DB-fallback completion path, where tracked rows and the
               // in-memory map disagree. Every other row-set read (the scheduler-invariant
@@ -444,6 +446,22 @@ function createMockDb() {
                 // findSyntheticJobId fallback: match (run_id, job_name, job_id LIKE)
                 if (table === 'execution_jobs') {
                   const runId = currentWheres.find((w) => w[0] === 'run_id')?.[2];
+                  // The open-job probe: any row of the run outside the excluded statuses.
+                  // A row written without a status holds the column's `pending` default.
+                  const statusNotIn = currentWheres.find(
+                    (w) => w[0] === 'status' && w[1] === 'not in',
+                  )?.[2];
+                  if (runId && Array.isArray(statusNotIn)) {
+                    for (const [key, row] of jobRows) {
+                      if (
+                        key.startsWith(`${String(runId)}:`) &&
+                        !statusNotIn.includes(row.status ?? ExecutionJobStatus.enum.pending)
+                      ) {
+                        return { job_id: row.job_id };
+                      }
+                    }
+                    return undefined;
+                  }
                   // Point read by (run_id, job_id): `isJobTerminal` and the post-rejection
                   // status read, both of which need the stored status.
                   const jobIdEq = currentWheres.find((w) => w[0] === 'job_id' && w[1] === '=')?.[2];
@@ -2586,6 +2604,437 @@ describe('ExecutionTracker', () => {
     });
   });
 
+  describe('step log seal before the terminal run write', () => {
+    /**
+     * A run or job seal whose completion the test controls; `release` settles every call made
+     * so far.
+     */
+    function deferredSeal() {
+      const pending: Array<() => void> = [];
+      const fn = vi.fn(
+        (..._key: string[]) =>
+          new Promise<void>((resolve) => {
+            pending.push(resolve);
+          }),
+      );
+      return { fn, release: () => pending.splice(0).forEach((resolve) => resolve()) };
+    }
+
+    const terminalRunWrites = (runId: string) =>
+      mockDb.updates.filter(
+        (u) =>
+          u.table === 'execution_runs' &&
+          TERMINAL_RUN_STATES.has(u.values.status as string) &&
+          u.where.some((w) => w[0] === 'run_id' && w[2] === runId),
+      );
+
+    /** Every write that records `runId` terminal: a guarded UPDATE, an upsert, or an insert. */
+    const terminalRunRecords = (runId: string) => [
+      ...terminalRunWrites(runId),
+      ...mockDb.inserts.filter(
+        (i) =>
+          i.table === 'execution_runs' &&
+          i.values.run_id === runId &&
+          TERMINAL_RUN_STATES.has(i.values.status as string),
+      ),
+    ];
+
+    /**
+     * Run `act` against a deferred seal and assert nothing records `runId` terminal until the
+     * seal settles, and that something does after.
+     */
+    async function expectSealBeforeTerminalRecord(
+      seal: ReturnType<typeof deferredSeal>,
+      runId: string,
+      act: () => Promise<unknown>,
+    ): Promise<void> {
+      const done = act();
+      await vi.waitFor(() => expect(seal.fn).toHaveBeenCalledWith(runId));
+      // fails-when: the path records the terminal status before (or without) the seal.
+      expect(terminalRunRecords(runId)).toHaveLength(0);
+      seal.release();
+      await done;
+      // breaks-if-wrong: the seal must not stop the terminal record itself.
+      expect(terminalRunRecords(runId).length).toBeGreaterThan(0);
+    }
+
+    it('writes the terminal run status only after the run logs are sealed', async () => {
+      const seal = deferredSeal();
+      const sealing = new ExecutionTracker({ db: mockDb.db, sealRunLogs: seal.fn });
+      await startRun(sealing, { runId: 'run-seal', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+
+      const done = sealing.onJobStatus(
+        'run-seal',
+        'job-1',
+        ExecutionJobStatus.enum.success,
+        Date.now(),
+      );
+      await vi.waitFor(() => expect(seal.fn).toHaveBeenCalledWith('run-seal'));
+      // fails-when: the terminal status is written before (or without) the seal, so a
+      // reader that sees success reads a log whose tail segment is not yet readable.
+      expect(terminalRunWrites('run-seal')).toHaveLength(0);
+
+      seal.release();
+      await done;
+      expect(terminalRunWrites('run-seal')).toHaveLength(1);
+      expect(terminalRunWrites('run-seal')[0]!.values.status).toBe(ExecutionRunStatus.enum.success);
+    });
+
+    /** The in-memory completion marker of a run, which every completion path checks. */
+    const completedAtOf = (t: ExecutionTracker, runId: string) =>
+      (t as unknown as { runs: Map<string, { completedAt?: number }> }).runs.get(runId)
+        ?.completedAt;
+
+    it('seals the normal completion before it decides and marks the run complete', async () => {
+      const seal = deferredSeal();
+      const t = new ExecutionTracker({ db: mockDb.db, sealRunLogs: seal.fn });
+      await startRun(t, { runId: 'run-mark', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+      const from = mockDb.selects.length;
+      // The read of every job row that confirms no sibling still runs a job of the run.
+      const completionReads = () =>
+        mockDb.selects
+          .slice(from)
+          .filter(
+            (s) =>
+              s.table === 'execution_jobs' && s.where.length === 1 && s.where[0]![2] === 'run-mark',
+          );
+
+      const done = t.onJobStatus('run-mark', 'job-1', ExecutionJobStatus.enum.success, Date.now());
+      await vi.waitFor(() => expect(seal.fn).toHaveBeenCalledWith('run-mark'));
+      // fails-when: the seal runs after the completion decision or after `completedAt` is
+      // set, so it widens the window in which a sibling writer can also finish the run.
+      expect(completedAtOf(t, 'run-mark')).toBeUndefined();
+      expect(completionReads()).toHaveLength(0);
+
+      seal.release();
+      await done;
+      // breaks-if-wrong: the decision and the marker still follow the seal.
+      expect(completionReads().length).toBeGreaterThan(0);
+      expect(completedAtOf(t, 'run-mark')).toBeTypeOf('number');
+      expect(terminalRunWrites('run-mark')).toHaveLength(1);
+    });
+
+    it('claims the stale-detector completion before the seal and writes the status after', async () => {
+      const seal = deferredSeal();
+      const sealing = new ExecutionTracker({ db: mockDb.db, sealRunLogs: seal.fn });
+      await startRun(sealing, { runId: 'run-stale', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+      sealing.updateInMemoryJob('run-stale', 'job-1', ExecutionJobStatus.enum.success);
+
+      const done = sealing.completeRunIfAllJobsTerminal('run-stale');
+      await vi.waitFor(() => expect(seal.fn).toHaveBeenCalledWith('run-stale'));
+      // fails-when: path A seals before it claims `completedAt`, so a normal-path
+      // finalize that starts during the seal also finalizes the run.
+      expect(completedAtOf(sealing, 'run-stale')).toBeTypeOf('number');
+      // fails-when: path A writes the terminal status before the seal.
+      expect(terminalRunWrites('run-stale')).toHaveLength(0);
+
+      seal.release();
+      await done;
+      expect(terminalRunWrites('run-stale')).toHaveLength(1);
+    });
+
+    it('fans a run out once when a normal finalize starts during the stale-detector seal', async () => {
+      const seal = deferredSeal();
+      const complete = vi.fn();
+      const workflowComplete = vi.fn();
+      const t = new ExecutionTracker({
+        db: mockDb.db,
+        sealRunLogs: seal.fn,
+        onExecutionComplete: complete,
+        onWorkflowComplete: workflowComplete,
+      });
+      await startRun(t, { runId: 'run-race', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+      t.updateInMemoryJob('run-race', 'job-1', ExecutionJobStatus.enum.failed);
+
+      const stale = t.completeRunIfAllJobsTerminal('run-race');
+      await vi.waitFor(() => expect(seal.fn).toHaveBeenCalledTimes(1));
+      // The agent reconnects and reports the same terminal status mid-seal.
+      const reported = t.onJobStatus(
+        'run-race',
+        'job-1',
+        ExecutionJobStatus.enum.failed,
+        Date.now(),
+      );
+      seal.release();
+      await Promise.all([stale, reported]);
+      seal.release();
+
+      // fails-when: the normal path passes its claim check before the stale-detector path
+      // claims the run, and its losing finalize fans out a second time.
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(workflowComplete).toHaveBeenCalledTimes(1);
+    });
+
+    it('stands the normal finalize down when another path claims the run during its seal', async () => {
+      const seal = deferredSeal();
+      const complete = vi.fn();
+      const t = new ExecutionTracker({
+        db: mockDb.db,
+        sealRunLogs: seal.fn,
+        onExecutionComplete: complete,
+      });
+      await startRun(t, { runId: 'run-claimed', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+
+      const done = t.onJobStatus(
+        'run-claimed',
+        'job-1',
+        ExecutionJobStatus.enum.success,
+        Date.now(),
+      );
+      await vi.waitFor(() => expect(seal.fn).toHaveBeenCalledWith('run-claimed'));
+      // A finished-elsewhere release or the stale-detector path claims the run mid-seal.
+      (t as unknown as { runs: Map<string, { completedAt?: number }> }).runs.get(
+        'run-claimed',
+      )!.completedAt = Date.now();
+      seal.release();
+      await done;
+
+      // fails-when: the normal path does not re-check the claim after its seal.
+      expect(terminalRunWrites('run-claimed')).toHaveLength(0);
+      expect(complete).not.toHaveBeenCalled();
+    });
+
+    it('fires the completion events of a run another writer already finished', async () => {
+      // A registration delete or a relay test cancel writes the terminal row and fires no
+      // event, so the finalizer's events are the only ones the run gets.
+      const complete = vi.fn();
+      const workflowComplete = vi.fn();
+      const t = new ExecutionTracker({
+        db: mockDb.db,
+        sealRunLogs: async () => {},
+        onExecutionComplete: complete,
+        onWorkflowComplete: workflowComplete,
+      });
+      await startRun(t, { runId: 'run-outside', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+      mockDb.runRows.set('run-outside', {
+        ...mockDb.runRows.get('run-outside'),
+        status: ExecutionRunStatus.enum.cancelled,
+      });
+
+      await t.onJobStatus('run-outside', 'job-1', ExecutionJobStatus.enum.success, Date.now());
+      // fails-when: a finalizer that loses the guarded write fires nothing, leaving the
+      // provider check in progress and the workflows that wait for the run untriggered.
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(workflowComplete).toHaveBeenCalledTimes(1);
+      // The guarded write kept the stored verdict.
+      expect(mockDb.runRows.get('run-outside')?.status).toBe(ExecutionRunStatus.enum.cancelled);
+    });
+
+    it('writes the terminal status once the seal outlasts its bound', async () => {
+      // breaks-if-wrong: a stalled object store must not leave the run non-terminal.
+      const sealRunLogs = vi.fn(() => new Promise<void>(() => {}));
+      const sealing = new ExecutionTracker({ db: mockDb.db, sealRunLogs });
+      await startRun(sealing, { runId: 'run-hung', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+
+      const done = sealing.onJobStatus(
+        'run-hung',
+        'job-1',
+        ExecutionJobStatus.enum.success,
+        Date.now(),
+      );
+      await vi.waitFor(() => expect(sealRunLogs).toHaveBeenCalledWith('run-hung'));
+      expect(terminalRunWrites('run-hung')).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(LOG_SEAL_TIMEOUT_MS);
+      await done;
+      expect(terminalRunWrites('run-hung')).toHaveLength(1);
+    });
+
+    it('writes the terminal status and fires completion once when the seal rejects', async () => {
+      // breaks-if-wrong: an object-store failure must not leave the run non-terminal with
+      // `completedAt` set, where no later completion path re-enters it.
+      const sealRunLogs = vi.fn(async (_runId: string) => {
+        throw new Error('object store unavailable');
+      });
+      const complete = vi.fn();
+      const t = new ExecutionTracker({ db: mockDb.db, sealRunLogs, onExecutionComplete: complete });
+      await startRun(t, { runId: 'run-reject', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+      const setTimer = vi.spyOn(globalThis, 'setTimeout');
+      const clearTimer = vi.spyOn(globalThis, 'clearTimeout');
+
+      let boundTimers: unknown[];
+      let clearedTimers: unknown[];
+      try {
+        await t.onJobStatus('run-reject', 'job-1', ExecutionJobStatus.enum.success, Date.now());
+      } finally {
+        boundTimers = setTimer.mock.calls
+          .map((call, i) => [call[1], setTimer.mock.results[i]?.value] as const)
+          .filter(([delay]) => delay === LOG_SEAL_TIMEOUT_MS)
+          .map(([, id]) => id);
+        clearedTimers = clearTimer.mock.calls.map((call) => call[0]);
+        setTimer.mockRestore();
+        clearTimer.mockRestore();
+      }
+
+      expect(sealRunLogs).toHaveBeenCalledWith('run-reject');
+      expect(terminalRunWrites('run-reject')).toHaveLength(1);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(boundTimers).toHaveLength(1);
+      // fails-when: the failure skips the clearTimeout, leaving the seal bound's timer armed.
+      expect(clearedTimers).toContain(boundTimers[0]);
+    });
+
+    it('seals before failRun records the run failed', async () => {
+      const seal = deferredSeal();
+      const t = new ExecutionTracker({ db: mockDb.db, sealRunLogs: seal.fn });
+      await startRun(t, { runId: 'run-fail', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+      await expectSealBeforeTerminalRecord(seal, 'run-fail', () =>
+        t.failRun('run-fail', 'Approval expired for job hold'),
+      );
+    });
+
+    it('seals before onBuildFailed records the run failed', async () => {
+      const seal = deferredSeal();
+      const t = new ExecutionTracker({ db: mockDb.db, sealRunLogs: seal.fn });
+      await startRun(t, {
+        runId: 'run-build-fail',
+        jobs: [{ jobId: 'build-1', jobName: '__build__ci' }],
+      });
+      await expectSealBeforeTerminalRecord(seal, 'run-build-fail', () =>
+        t.onBuildFailed('run-build-fail'),
+      );
+    });
+
+    it('seals before onBuildFailedBeforeTracking inserts the failed row', async () => {
+      const seal = deferredSeal();
+      const t = new ExecutionTracker({ db: mockDb.db, sealRunLogs: seal.fn });
+      await expectSealBeforeTerminalRecord(seal, 'run-build-early', () =>
+        t.onBuildFailedBeforeTracking(
+          'run-build-early',
+          'ci',
+          'github',
+          'acme/app',
+          'main',
+          'abc',
+          'd',
+          {},
+          'rk',
+        ),
+      );
+    });
+
+    it('seals before an init failure records the run failed', async () => {
+      const seal = deferredSeal();
+      const t = new ExecutionTracker({ db: mockDb.db, sealRunLogs: seal.fn });
+      await expectSealBeforeTerminalRecord(seal, 'run-init-seal', () =>
+        t.recordInitFailureRun({
+          runId: 'run-init-seal',
+          workflowName: 'ci',
+          provider: 'github',
+          repoIdentifier: 'owner/repo',
+          workflowRepoIdentifier: 'owner/repo',
+          ref: 'main',
+          sha: 'abc',
+          deliveryId: null,
+          providerContext: {},
+          routingKey: 'rk',
+          initFailure: {
+            scope: 'run',
+            category: InitFailureCategory.enum.secret_resolution,
+            message: 'secret missing',
+          },
+        }),
+      );
+    });
+
+    it('seals before a failed global eval round records its row', async () => {
+      const seal = deferredSeal();
+      const t = new ExecutionTracker({ db: mockDb.db, sealRunLogs: seal.fn });
+      await expectSealBeforeTerminalRecord(seal, 'run-round-seal', () =>
+        t.recordGlobalEvalRoundFailureRun({
+          runId: 'run-round-seal',
+          workflowName: '__globaleval__acme/org-workflows',
+          provider: 'github',
+          repoIdentifier: 'owner/repo',
+          ref: 'main',
+          sha: 'abc',
+          deliveryId: 'delivery-1',
+          providerContext: {},
+          routingKey: 'rk',
+          failureReason: 'the round failed',
+          workflowRepoIdentifier: 'acme/org-workflows',
+        }),
+      );
+    });
+
+    it('seals the DB-fallback completion before the run-row read its write depends on', async () => {
+      // No in-memory state: a sibling coordinator ran the run, so only path B can finish it.
+      await startRun(tracker, { runId: 'run-db', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+      mockDb.jobRows.set('run-db:job-1', {
+        ...mockDb.jobRows.get('run-db:job-1')!,
+        status: ExecutionJobStatus.enum.success,
+      });
+      const seal = deferredSeal();
+      const complete = vi.fn();
+      const fresh = new ExecutionTracker({
+        db: mockDb.db,
+        sealRunLogs: seal.fn,
+        onExecutionComplete: complete,
+      });
+      const isJobRowsRead = (s: (typeof mockDb.selects)[number]) =>
+        s.table === 'execution_jobs' && s.where.length === 1 && s.where[0]![2] === 'run-db';
+      const isRunRowRead = (s: (typeof mockDb.selects)[number]) =>
+        s.table === 'execution_runs' && s.where.some((w) => w[0] === 'run_id' && w[2] === 'run-db');
+      const runRowReadsAfterJobRows = () => {
+        const jobRowsAt = mockDb.selects.findLastIndex(isJobRowsRead);
+        return jobRowsAt < 0 ? [] : mockDb.selects.slice(jobRowsAt + 1).filter(isRunRowRead);
+      };
+
+      const done = fresh.completeRunIfAllJobsTerminal('run-db');
+      await vi.waitFor(() => expect(seal.fn).toHaveBeenCalledWith('run-db'));
+      // The all-terminal check ran: the seal is on path B, past its decision on the job rows.
+      expect(mockDb.selects.some(isJobRowsRead)).toBe(true);
+      // fails-when: the seal sits between the run-row read and the write, so a sibling
+      // writer that finishes the run meanwhile has a seal-long window to race the write.
+      expect(runRowReadsAfterJobRows()).toHaveLength(0);
+      expect(terminalRunRecords('run-db')).toHaveLength(0);
+
+      seal.release();
+      await done;
+      // breaks-if-wrong: path B still reads the run row and writes the terminal status.
+      expect(runRowReadsAfterJobRows()).toHaveLength(1);
+      expect(terminalRunRecords('run-db')).toHaveLength(1);
+      expect(complete).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('step log seal before the terminal job status', () => {
+    const terminalJobWrites = (runId: string, jobId: string) =>
+      mockDb.updates.filter(
+        (u) =>
+          u.table === 'execution_jobs' &&
+          TERMINAL_JOB_STATES.has(u.values.status as string) &&
+          u.where.some((w) => w[0] === 'run_id' && w[2] === runId) &&
+          u.where.some((w) => w[0] === 'job_id' && w[2] === jobId),
+      );
+
+    it('records the terminal job status only after the job logs are sealed', async () => {
+      const pending: Array<() => void> = [];
+      const sealJobLogs = vi.fn(
+        (_runId: string, _jobId: string, _jobName: string) =>
+          new Promise<void>((resolve) => {
+            pending.push(resolve);
+          }),
+      );
+      const t = new ExecutionTracker({ db: mockDb.db, sealJobLogs });
+      await startRun(t, { runId: 'run-job', jobs: [{ jobId: 'job-1', jobName: 'test' }] });
+
+      await t.onJobStatus('run-job', 'job-1', ExecutionJobStatus.enum.running, Date.now());
+      // A job still running keeps streaming: nothing to seal yet.
+      expect(sealJobLogs).not.toHaveBeenCalled();
+
+      const done = t.onJobStatus('run-job', 'job-1', ExecutionJobStatus.enum.success, Date.now());
+      await vi.waitFor(() => expect(sealJobLogs).toHaveBeenCalledWith('run-job', 'job-1', 'test'));
+      // fails-when: the job row turns terminal before its logs seal, so a sibling
+      // coordinator that finalizes the run on that row reads a log without the job's tail.
+      expect(terminalJobWrites('run-job', 'job-1')).toHaveLength(0);
+
+      pending.splice(0).forEach((resolve) => resolve());
+      await done;
+      expect(terminalJobWrites('run-job', 'job-1')).toHaveLength(1);
+    });
+  });
+
   describe('onStepStatus', () => {
     it('inserts step row for new step', async () => {
       await startRun(tracker, {
@@ -2685,6 +3134,55 @@ describe('ExecutionTracker', () => {
       expect(stepUpdate!.values.completed_at).toBeDefined();
       expect(stepUpdate!.values.exit_code).toBe(0);
       expect(stepUpdate!.values.duration_ms).toBe(1500);
+    });
+
+    describe('exit_code of a failed step', () => {
+      async function failStep(data: Record<string, unknown>): Promise<Record<string, unknown>> {
+        await startRun(tracker, {
+          ref: 'main',
+          sha: 'abc',
+          deliveryId: null,
+          jobs: [{ jobId: 'job-1', jobName: 'test' }],
+        });
+        await tracker.onStepStatus(
+          'run-1',
+          'job-1',
+          0,
+          'unit-tests',
+          ExecutionStepStatus.enum.failed,
+          Date.now(),
+          data,
+        );
+        const row = [...mockDb.inserts, ...mockDb.updates].find(
+          (r) => r.table === 'execution_steps' && r.values.step_name === 'unit-tests',
+        );
+        expect(row).toBeDefined();
+        return row!.values;
+      }
+
+      it('persists the exit code the agent nests in the structured error', async () => {
+        // fails-when: the tracker reads only a top-level data.exitCode
+        const values = await failStep({
+          durationMs: 12,
+          error: { message: 'Command failed: vitest run', exitCode: 1 },
+        });
+        expect(values.exit_code).toBe(1);
+      });
+
+      it('persists a top-level exit code', async () => {
+        // breaks-if-wrong: a sender that puts exitCode at the top level must still persist it
+        const values = await failStep({ durationMs: 12, exitCode: 2, error: 'boom' });
+        expect(values.exit_code).toBe(2);
+      });
+
+      it('leaves exit_code unset when no exit code is reported', async () => {
+        // fails-when: the tracker writes a placeholder exit code for a step that reported none
+        const values = await failStep({
+          durationMs: 12,
+          error: { message: 'killed', signal: 'SIGKILL' },
+        });
+        expect(values).not.toHaveProperty('exit_code');
+      });
     });
 
     it('forwards step status to Platform callback', async () => {
@@ -4981,6 +5479,36 @@ describe('ExecutionTracker', () => {
       expect(onExecutionStatusChange).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['cancelHeldRun', (t: ExecutionTracker) => t.cancelHeldRun('run-r', 'install gate rejected')],
+      [
+        'completeReleasedGlobalEvalRound',
+        (t: ExecutionTracker) =>
+          t.completeReleasedGlobalEvalRound('run-r', { status: ExecutionRunStatus.enum.success }),
+      ],
+      ['cancelJoblessRun', (t: ExecutionTracker) => t.cancelJoblessRun('run-r', 'cancelled')],
+    ])('%s seals the run logs before it writes the terminal row', async (_name, act) => {
+      const pending: Array<() => void> = [];
+      const sealRunLogs = vi.fn(
+        (_runId: string) =>
+          new Promise<void>((resolve) => {
+            pending.push(resolve);
+          }),
+      );
+      const { db, set } = settleDb(ROUND_ROW);
+      const t = new ExecutionTracker({ db, sealRunLogs });
+
+      const done = act(t);
+      await vi.waitFor(() => expect(sealRunLogs).toHaveBeenCalledWith('run-r'));
+      // fails-when: the row turns terminal before the logs of the round or pre-hold
+      // dispatch seal, and a reader of the finished run misses their tail.
+      expect(set).not.toHaveBeenCalled();
+
+      pending.splice(0).forEach((resolve) => resolve());
+      await done;
+      expect(set).toHaveBeenCalledTimes(1);
+    });
+
     it('forwards nothing when no held round matched', async () => {
       const onExecutionStatusChange =
         vi.fn<NonNullable<ExecutionTrackerDeps['onExecutionStatusChange']>>();
@@ -5561,6 +6089,20 @@ describe('ExecutionTracker', () => {
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
       expect(t.isRunComplete(RUN)).toBe(false); // gone from memory entirely
       expect(await t.pruneRunsFinishedElsewhere()).toBe(0); // idempotent
+    });
+
+    it('the sweep seals the step logs this coordinator still buffers for the run', async () => {
+      const sealRunLogs = vi.fn(async (_runId: string) => {});
+      const t = new ExecutionTracker({ db: mockDb.db, instanceId: 'coord-a', sealRunLogs });
+      await start(t);
+      expect(await t.pruneRunsFinishedElsewhere()).toBe(0);
+      expect(sealRunLogs).not.toHaveBeenCalled();
+
+      finishedElsewhere(RUN, ExecutionRunStatus.enum.success);
+      expect(await t.pruneRunsFinishedElsewhere()).toBe(1);
+      // fails-when: the release sheds the run without a seal — chunks of a job an
+      // orchestrator-side writer ended stay buffered here and are never readable.
+      expect(sealRunLogs).toHaveBeenCalledWith(RUN);
     });
 
     it('leaves a run this coordinator still legitimately holds alone', async () => {

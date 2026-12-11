@@ -153,6 +153,9 @@ async function approveThroughTheRoute(): Promise<Response> {
       onJobRelease: async () => {
         throw new Error('a workflow-scoped hold must not take the job path');
       },
+      onJobReject: async () => {
+        throw new Error('a workflow-scoped hold must not take the job path');
+      },
       // The wiring `createApp` builds, verbatim.
       onWorkflowRelease: (signal) => resumeWorkflow(signal, LIVE_DEPS, undefined),
     },

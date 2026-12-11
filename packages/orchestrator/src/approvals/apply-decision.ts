@@ -113,6 +113,12 @@ export interface ApplyDecisionDeps {
    */
   onWorkflowRelease?: (signal: ReleaseSignal) => Promise<void>;
   /**
+   * Called when a job-scoped hold is rejected — fail the gated job, as the
+   * stale detector does when such a hold expires (`endHeldJob`). Required: the
+   * row has just left `pending`, so nothing else ever ends the job.
+   */
+  onJobReject: (hold: HeldRun, failureReason: string) => Promise<void>;
+  /**
    * Called when a step-scoped hold is rejected — notify the waiting agent so it
    * fails the step instead of blocking until expiry. Carries the holdId.
    */
@@ -148,6 +154,15 @@ export interface ApplyDecisionDeps {
     actorSub?: string | undefined;
     reason?: string | undefined;
   }) => Promise<boolean>;
+}
+
+/**
+ * The error a rejected job-scoped hold records on its job, phrased as the
+ * stale detector's `Approval expired for job hold`.
+ */
+export function jobHoldRejectedReason(reason?: string): string {
+  const base = `Approval rejected for ${HoldScope.enum.job} hold`;
+  return reason ? `${base}: ${reason}` : base;
 }
 
 function toRecorded(rows: { approver_user_id: string; decision: string }[]): RecordedDecision[] {
@@ -300,6 +315,9 @@ async function rejectConsequence(
   // that delegate, which builds its summary with no actor — so it renders the
   // same sentence, or the rejecter would be named only when the delegate threw.
   let delegatedToWorkflowReject = false;
+  // Held until the check is settled, then rethrown so the consequence reports
+  // the job it failed to end.
+  let jobRejectFailure: unknown;
   if (hold.hold_scope === HoldScope.enum.step) {
     await deps.onStepReject?.(args.heldRunId, args.reason);
   } else if (hold.hold_scope === HoldScope.enum.workflow) {
@@ -319,11 +337,17 @@ async function rejectConsequence(
         });
         return false;
       });
+  } else {
+    // A job-scoped hold, ended the way its expiry ends it. Its row just left
+    // `pending`, so the stale detector never sees it again.
+    await deps.onJobReject(hold, jobHoldRejectedReason(args.reason)).catch((err: unknown) => {
+      jobRejectFailure = err;
+    });
   }
-  // Any other rejected hold (job-scoped above all) has no delegate, and its row
-  // just left `pending`, so nothing downstream sees it again. A hold that
-  // posted no pending check declines inside the settler, so this cannot
-  // fabricate one.
+  // Ending the job completes the run's `kici/` checks once the run finalizes,
+  // never the `KiCI Security` check, so a job-scoped hold's pending one is
+  // settled here. A hold that posted no pending check declines inside the
+  // settler, so this cannot fabricate one.
   if (!securityCheckWritten) {
     await deps.settleSecurityCheck?.({
       hold,
@@ -335,6 +359,7 @@ async function rejectConsequence(
       reason: args.reason,
     });
   }
+  if (jobRejectFailure !== undefined) throw jobRejectFailure;
 }
 
 /** Coerce the stored requirement (jsonb or object) into an `ApprovalRequirement`. */

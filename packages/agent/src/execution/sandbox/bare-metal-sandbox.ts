@@ -178,11 +178,9 @@ export class BareMetalSandbox implements ExecutionSandbox {
     };
   }
 
-  /** Sends the abort IPC message and SIGTERM, then SIGKILL after the grace period (30s default). */
-  async abort(): Promise<void> {
-    if (this.runner) {
-      await this.runner.abort();
-    }
+  /** Graceful cancel within the job's `gracePeriod` (capped at 30s), or SIGKILL with `force`. */
+  async abort(opts: { force?: boolean } = {}): Promise<void> {
+    await this.runner?.abort(opts);
   }
 
   /**

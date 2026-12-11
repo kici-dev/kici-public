@@ -197,7 +197,7 @@ In interactive mode (TTY), `kici init` prompts you to:
 
 **Source directory:** if the repository has a `src/` directory, `pr-checks` runs only when a pull request changes files under `src/`. If it has no `src/` directory, `pr-checks` has no `paths` filter and no `require-src-changes` rule, so it runs on every pull request.
 
-**Host-OS runsOn:** the scaffolded workflows target `kici:os:<your OS>` — `kici init` detects the host operating system (like it detects the default branch) and writes `kici:os:linux`, `kici:os:macos`, or `kici:os:windows` so your very first `kici run push --local` dispatches on this machine. A workflow authored on one OS and run locally on another prints a hint naming the OS it wants versus the host it found.
+**Host-OS runsOn:** the scaffolded workflows and the `--private-registry` example target `kici:os:<your OS>` — `kici init` detects the host operating system (like it detects the default branch) and writes `kici:os:linux`, `kici:os:macos`, or `kici:os:windows` so your very first `kici run push --local` dispatches on this machine. A workflow authored on one OS and run locally on another prints a hint naming the OS it wants versus the host it found.
 
 **First run:** in interactive mode, after setup `kici init` offers to run the scaffolded workflow immediately (`kici run push --local`), defaulting to No. It is skipped in CI, non-interactive shells, `--mjs`, and `--skip-install` (where dependencies are not installed yet).
 

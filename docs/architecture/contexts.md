@@ -319,7 +319,18 @@ Secrets are NOT injected as environment variables. They flow through IPC and are
 
 ## Held-run lifecycle
 
-A protection gate holds a run at the `held` status — a non-terminal member of `ExecutionRunStatus`. `ExecutionJobStatus` has no `held` member; the `held_runs` row records which job waits. The orchestrator's execution tracker owns these status transitions:
+A context protection gate holds a job, not its run. The job waits on a placeholder in the run, and the `held_runs` row records which job waits. `ExecutionJobStatus` has no `held` member. The other jobs of the run go on. The orchestrator's execution tracker owns these transitions:
+
+```
+job hold (awaiting approval / timer):
+  -> approval satisfied or timer elapsed -> the job dispatches
+  -> rejection                           -> the job fails
+  -> expiry (hold_expiry_seconds)        -> the job fails
+```
+
+A failed held job is a failed job like any other: the jobs that need it are skipped, and the run finalizes as `failed` when its last job ends.
+
+A workflow-scoped hold (the install gate, the org trust policy's PR-wide hold, a workflow-level `requireApproval`) holds the whole run at the `held` status, a non-terminal member of `ExecutionRunStatus`:
 
 ```
 held -> pending -> running -> success
@@ -333,7 +344,7 @@ held status:
     -> expiry (hold_expiry_seconds exceeded) -> failed
 ```
 
-The `held` status is non-terminal. It resolves to `pending` once the gate is satisfied (a reviewer approves, or a timer elapses), and the resumed dispatch moves the run on from there. On expiry, a job- or workflow-scoped hold fails the whole run; a step-scoped hold fails only its waiting step.
+The `held` status resolves to `pending` once the gate is satisfied, and the resumed dispatch moves the run on from there. A step-scoped hold fails only its waiting step, on a rejection or an expiry.
 
 ## Dashboard CRUD
 

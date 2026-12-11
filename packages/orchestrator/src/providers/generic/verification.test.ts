@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createHmac } from 'node:crypto';
-import { verifyGenericWebhook } from './verification.js';
+import { parseVerificationConfig, verifyGenericWebhook } from './verification.js';
 import type {
   HmacVerificationConfig,
   BearerVerificationConfig,
@@ -194,5 +194,58 @@ describe('verifyGenericWebhook', () => {
         /unsupported verification_method/,
       );
     });
+  });
+});
+
+describe('parseVerificationConfig', () => {
+  // fails-when: api_key is not mapped — the parser then throws for it, which
+  // the relay verifier answers as rejected_misconfigured.
+  it('maps api_key to a bearer-token check on the configured header', () => {
+    expect(parseVerificationConfig('api_key', '{"key":"k1","header":"x-api-key"}')).toEqual({
+      method: 'bearer_token',
+      token: 'k1',
+      headerName: 'x-api-key',
+    });
+    expect(parseVerificationConfig('api_key', { key: 'k1' })).toEqual({
+      method: 'bearer_token',
+      token: 'k1',
+    });
+  });
+
+  it('reads the other methods from JSON text or a parsed object', () => {
+    expect(parseVerificationConfig('hmac_sha256', '{"secret":"s","headerName":"x-sig"}')).toEqual({
+      method: 'hmac_sha256',
+      secret: 's',
+      headerName: 'x-sig',
+    });
+    expect(parseVerificationConfig('bearer_token', { token: 't' })).toEqual({
+      method: 'bearer_token',
+      token: 't',
+    });
+    expect(parseVerificationConfig('ip_allowlist', { allowlist: ['10.0.0.1'] })).toEqual({
+      method: 'ip_allowlist',
+      allowlist: ['10.0.0.1'],
+    });
+    expect(parseVerificationConfig('none', '{}')).toEqual({ method: 'none' });
+  });
+
+  // fails-when: a non-string entry throws — every delivery to the source then
+  // answers 500, although its string entries name the sender's IP.
+  it('keeps the string entries of an allowlist that also holds other values', () => {
+    const config = parseVerificationConfig('ip_allowlist', { allowlist: ['10.0.0.1', 5, null] });
+    expect(config).toEqual({ method: 'ip_allowlist', allowlist: ['10.0.0.1'] });
+    expect(verifyGenericWebhook('{}', {}, config, '10.0.0.1')).toBe(true);
+    // breaks-if-wrong: an IP that no string entry names is still refused.
+    expect(verifyGenericWebhook('{}', {}, config, '10.0.0.2')).toBe(false);
+  });
+
+  it('throws on a missing field, malformed JSON or an unknown method', () => {
+    expect(() => parseVerificationConfig('api_key', '{"header":"x-api-key"}')).toThrow(/key/);
+    expect(() => parseVerificationConfig('hmac_sha256', '{"secret":""}')).toThrow(/secret/);
+    expect(() => parseVerificationConfig('ip_allowlist', { allowlist: '10.0.0.1' })).toThrow(
+      /allowlist/,
+    );
+    expect(() => parseVerificationConfig('bearer_token', '{not json')).toThrow();
+    expect(() => parseVerificationConfig('magic', '{}')).toThrow(/unsupported/);
   });
 });

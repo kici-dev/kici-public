@@ -3,15 +3,15 @@ title: CLI reference
 description: 'All CLI commands: compile, preview, local, fixture, types, workflows, hook, docs, run, runs, approve, reject, login, logout, connect, disconnect, init, org, pat, secrets, admin, orchestrators, endpoints, notifications, verify-attestation, diagnostics, doctor, report, feedback'
 ---
 
-The `@kici-dev/compiler` package provides the `kici` CLI for compiling, testing, and managing workflows.
+The `kici` npm package provides the `kici` CLI for compiling, testing, and managing workflows. The CLI itself is built from `@kici-dev/compiler`, which installs with it as a dependency. `@kici-dev/compiler` alone ships no `kici` binary.
 
 ## Installation
 
 ```bash
-pnpm add -D @kici-dev/compiler
+pnpm add -D kici
 ```
 
-The examples use pnpm, but npm and yarn work too — `npm install -D @kici-dev/compiler` or `yarn add -D @kici-dev/compiler`.
+The examples use pnpm, but npm and yarn work too — `npm install -D kici` or `yarn add -D kici`.
 
 Run commands with `npx kici` or add scripts to your `package.json`:
 

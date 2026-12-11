@@ -182,6 +182,7 @@ function makeApp(opts: {
 }) {
   const { store, decisions, holds } = makeStore(opts.holds ?? [makeHold()]);
   const onJobRelease = vi.fn(async (_signal: ReleaseSignal) => {});
+  const onJobReject = vi.fn(async (_hold: HeldRun, _failureReason: string) => {});
   const onWorkflowRelease = vi.fn(async (_signal: ReleaseSignal) => {});
   const onWorkflowReject = vi.fn(async (_hold: HeldRun, _reason?: string) => false);
   const postCheckStatus = vi.fn(async () => {});
@@ -214,6 +215,7 @@ function makeApp(opts: {
     accessLog,
     release: {
       onJobRelease,
+      onJobReject,
       onWorkflowRelease,
       onWorkflowReject,
       resolveCheckStatusPoster,
@@ -245,6 +247,7 @@ function makeApp(opts: {
     holds,
     decisions,
     onJobRelease,
+    onJobReject,
     onWorkflowRelease,
     onWorkflowReject,
     resolveCheckStatusPoster,
@@ -664,9 +667,20 @@ describe('admin held-run routes', () => {
       expect(h.onJobRelease).not.toHaveBeenCalled();
     });
 
+    it('hands a job-scoped hold to the job-reject delegate rather than only flipping the row', async () => {
+      const h = makeApp({});
+      await h.request(rejectBody);
+      // fails-when: the route hands the applier no job-reject delegate.
+      expect(h.onJobReject).toHaveBeenCalledTimes(1);
+      expect(h.onJobReject.mock.calls[0][0]).toMatchObject({ id: 'hold-1', run_id: RUN });
+      expect(h.onJobReject.mock.calls[0][1]).toBe('Approval rejected for job hold: not this one');
+      expect(h.onWorkflowReject).not.toHaveBeenCalled();
+    });
+
     it('cancels the run behind a workflow-scoped hold rather than only flipping the row', async () => {
       const h = makeApp({ holds: [makeHold({ hold_scope: HoldScope.enum.workflow })] });
       await h.request(rejectBody);
+      expect(h.onJobReject).not.toHaveBeenCalled();
       expect(h.onWorkflowReject).toHaveBeenCalledTimes(1);
       expect(h.onWorkflowReject.mock.calls[0][0]).toMatchObject({ id: 'hold-1' });
       expect(h.onWorkflowReject.mock.calls[0][1]).toBe('not this one');

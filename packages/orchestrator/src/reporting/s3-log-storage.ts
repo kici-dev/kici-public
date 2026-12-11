@@ -269,7 +269,7 @@ export class S3LogStorage implements LogStorage {
 
   async finalize(path: string): Promise<void> {
     const key = this.objectKey(path);
-    await this.runExclusive(key, async () => {
+    const sealed = this.runExclusive(key, async () => {
       const buf = this.buffers.get(key);
       if (buf) {
         // On a transient seal failure the buffer is retained (the throw reaches the
@@ -278,9 +278,16 @@ export class S3LogStorage implements LogStorage {
         this.buffers.delete(key);
       }
     });
-    // Drop the per-key chain so the map does not grow unbounded across a
-    // long-running orchestrator; a rare post-finalize append recreates it.
-    this.locks.delete(key);
+    const ownTail = this.locks.get(key);
+    try {
+      await sealed;
+    } finally {
+      // Drop the per-key chain so the map does not grow unbounded across a
+      // long-running orchestrator; a rare post-finalize append recreates it. Only
+      // while this finalize is still the tail: an append queued behind it owns the
+      // chain, and a fresh chain would run beside it.
+      if (this.locks.get(key) === ownTail) this.locks.delete(key);
+    }
   }
 
   // -- Read path --

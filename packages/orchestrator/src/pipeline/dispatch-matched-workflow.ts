@@ -3157,9 +3157,10 @@ async function readAllowUntrustedDockerfileBuilds(ctx: WorkflowDispatchContext):
 /**
  * Refuse a Dockerfile build on an untrusted ref unless the org opted in. The
  * build runs arbitrary `RUN` commands on the host daemon, OUTSIDE the hardened
- * posture (`docker build` cannot be capability-restricted). Untrusted = fork
- * PR, unresolved contributor, or internal run without a trusted emitter (the
- * user-cache write-scope classification) — including a `kiciEvent()`
+ * posture (`docker build` cannot be capability-restricted). Untrusted = any
+ * tier other than a resolved `trusted` (the user-cache write-scope
+ * classification): a fork PR, a PR from a provider with no fork model, or an
+ * internal run without a trusted emitter — including a `kiciEvent()`
  * subscriber that inherited an `unknown` tier or nothing at all.
  *
  * Enforced only here, at dispatch; the agent applies what dispatch authorized,
@@ -3181,8 +3182,9 @@ export function resolveWorkflowDockerfileBuilds(
       denied: {
         reason:
           `job '${job.name}' builds its container image from ${container.dockerfile}, which is ` +
-          `not allowed for an untrusted ref (a fork PR, a contributor whose trust could not be ` +
-          `resolved, or an internally-triggered run without a trusted emitter). The build runs ` +
+          `not allowed for an untrusted ref (for example a fork pull request, a pull request ` +
+          `from a source other than a GitHub App, or an internally-triggered run without a ` +
+          `trusted emitter). The build runs ` +
           `on the agent host, outside the job sandbox. Enable it ` +
           `for this organization with \`kici-admin org-settings ` +
           `allow-untrusted-dockerfile-builds true\`.`,
@@ -3306,6 +3308,8 @@ function makeBuildJobConfig(args: {
       ...(lockJob.resources && { resources: lockJob.resources }),
       // Wall-clock ms; the agent arms the deadline via request.jobTimeoutMs.
       ...(lockJob.timeout !== undefined && { timeout: lockJob.timeout }),
+      // Seconds; bounds the agent's graceful cancel, capped by the agent.
+      ...(lockJob.gracePeriod !== undefined && { gracePeriod: lockJob.gracePeriod }),
       // The agent-WS handler resolves a cache request's org/repo/scope from the
       // tracked dispatch, never from the agent's wire message.
       ...(cacheOrgId && { cacheOrgId }),
@@ -3552,7 +3556,7 @@ async function persistJobHold(args: {
   // resumes, context-first a job nothing releases. A rollback leaves the job
   // as if never held.
   //
-  // BOTH rows when both exist: `dispatchReadyJob`'s `hasPendingHold` refuses
+  // BOTH rows when both exist: `dispatchReadyJob`'s `blockingHoldStatus` refuses
   // while ANY pending row names this job. With only the reviewer row, the trust
   // gate is unenforced — `contexts:write` plus clause eligibility would release
   // a job that needs `ci_trust:write`.

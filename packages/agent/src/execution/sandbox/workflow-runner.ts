@@ -355,7 +355,7 @@ let aborted = false;
 
 /**
  * Skip all remaining hooks and exit immediately. Set by abort IPC with force=true,
- * or by a second cancel while already cancelling.
+ * or by the job deadline.
  */
 let forceAborted = false;
 
@@ -2250,7 +2250,8 @@ async function runCancelPathHooks(args: {
   });
 
   // The hooks ran in-band, so the between-jobs phase must not re-run cleanup. The
-  // force-abort path skips the hooks and this marker, so its out-of-band re-run fires.
+  // force-abort path skips the hooks and this marker: after a job timeout the
+  // out-of-band re-run fires, and after a force cancel the supervisor skips it.
   maskedSend({ type: 'completion-hooks-done' });
 
   return { finalStatus: ExecutionJobStatus.enum.failed, cancelFailureReason };
@@ -3029,7 +3030,7 @@ async function main(): Promise<void> {
  * secret outputs (the agent encrypts them), and the error: `job_timeout` when the
  * deadline tripped, else the step loop's reason, overridden by the cancel-path's.
  */
-function emitJobComplete(args: {
+export function emitJobComplete(args: {
   finalStatus: 'success' | 'failed';
   loopResult: { stepResults: SandboxStepResult[]; failureReason?: string };
   outputsMap: OutputsMap;

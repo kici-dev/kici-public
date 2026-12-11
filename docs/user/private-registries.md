@@ -216,8 +216,8 @@ When `registries:` and `installEnv:` name more than one context, the install gat
 
 ## Limitations
 
-- **`registries:` is workflow-level only in v1.** Per-job overrides aren't supported — there is one shared `.kici/` per workspace, so a per-job `registries:` would be physically nonsensical.
-- **Container registries (Docker Hub, ECR, GHCR) are out of scope.** This feature covers **npm** registry auth only. Container image pulls travel through the executor backend's own credential paths.
+- **`registries:` is workflow-level only.** Per-job overrides aren't supported — there is one shared `.kici/` per workspace, so a per-job `registries:` would be physically nonsensical.
+- **Container registries (Docker Hub, ECR, GHCR) are out of scope.** This feature covers **npm** registry auth only. To pull a private job image, set `auth` on the job's `container` option. See [private images](container-jobs.md#private-images).
 
 ## Observability
 

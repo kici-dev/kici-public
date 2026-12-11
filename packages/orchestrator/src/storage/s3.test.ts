@@ -99,6 +99,47 @@ describe('S3CacheStorage (unit)', () => {
     });
   });
 
+  describe('a failed HeadObject', () => {
+    // S3 answers a HEAD with no body, so the SDK error carries only its status.
+    const bodylessHead403 = () =>
+      Object.assign(new Error('UnknownError'), {
+        name: 'Unknown',
+        $metadata: { httpStatusCode: 403 },
+      });
+
+    it.each([
+      ['has()', (s: S3CacheStorage) => s.has('deps/lock.hash')],
+      ['getObjectSize()', (s: S3CacheStorage) => s.getObjectSize('deps/lock.hash')],
+    ])('%s names the request, the object and the HTTP status', async (_name, call) => {
+      // fails-when: the bodyless SDK error is rethrown as is — its message is only `UnknownError`
+      const mockSend = (storage as any).client.send as ReturnType<typeof vi.fn>;
+      const sdkError = bodylessHead403();
+      mockSend.mockImplementation(() => Promise.reject(sdkError));
+
+      const err = await call(storage).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe(
+        'S3 HeadObject of test-bucket/test-prefix/deps/lock.hash failed with HTTP 403: UnknownError',
+      );
+      expect((err as Error).cause).toBe(sdkError);
+    });
+
+    it('still reports a missing object as absent', async () => {
+      // breaks-if-wrong: wrapping a 404 would turn every cache miss into an error
+      const mockSend = (storage as any).client.send as ReturnType<typeof vi.fn>;
+      mockSend.mockImplementation(() =>
+        Promise.reject(
+          Object.assign(new Error('UnknownError'), {
+            name: 'Unknown',
+            $metadata: { httpStatusCode: 404 },
+          }),
+        ),
+      );
+      expect(await storage.has('deps/lock.hash')).toBe(false);
+      expect(await storage.getObjectSize('deps/lock.hash')).toBeNull();
+    });
+  });
+
   describe('get() touch-on-read resilience', () => {
     it('returns data even when updateMeta (touch) fails', async () => {
       const mockSend = (storage as any).client.send as ReturnType<typeof vi.fn>;

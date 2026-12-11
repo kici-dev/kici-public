@@ -205,7 +205,9 @@ export function registerHeldRunCommands(program: Command, getClient: () => Admin
     addFilterOptions(
       group
         .command('reject')
-        .description('Reject a held run, cancelling the element it was holding')
+        .description(
+          'Reject a held run. A job hold fails its job; a workflow hold cancels the run. Step holds are refused',
+        )
         .requiredOption('--org <id>', 'Org id')
         .requiredOption('--run-id <id>', 'Run whose hold to reject')
         .requiredOption('--reason <text>', 'Why the hold is being rejected'),

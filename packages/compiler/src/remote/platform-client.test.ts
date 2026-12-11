@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { jsonResponse } from '@kici-dev/test-support/http';
+import { TestTriggerStatus } from '@kici-dev/engine';
 import {
   PlatformRunClient,
   AmbiguousClusterError,
@@ -72,7 +73,9 @@ describe('PlatformRunClient', () => {
   });
 
   it('trigger posts the body and returns the run response', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ runId: 'run-1', status: 'accepted' }));
+    fetchMock.mockResolvedValue(
+      jsonResponse({ runId: 'run-1', status: TestTriggerStatus.enum.accepted }),
+    );
 
     const res = await client.trigger(
       'org_a',
@@ -84,7 +87,7 @@ describe('PlatformRunClient', () => {
       },
     );
 
-    expect(res).toEqual({ runId: 'run-1', status: 'accepted' });
+    expect(res).toEqual({ runId: 'run-1', status: TestTriggerStatus.enum.accepted });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.kici.dev/api/v1/orgs/org_a/test/trigger?orchestrator=c1');
     expect(JSON.parse(init.body as string).fixtureId).toBe('f1');

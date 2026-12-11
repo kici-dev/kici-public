@@ -46,7 +46,7 @@ exports[`org-settings help pin > keeps the full command tree unchanged 1`] = `
     arg value required=true :: 
     --org <id> mandatory=true :: Org id
     --format <format> mandatory=false default=table :: Output format: json|table
-  allow-untrusted-dockerfile-builds :: Permit an untrusted ref (fork PR) to build a job's container image from a Dockerfile. Default false. The build is NOT sandboxed — it runs arbitrary RUN commands on the agent host's container daemon.
+  allow-untrusted-dockerfile-builds :: Permit an untrusted ref to build a job's container image from a Dockerfile. Examples of an untrusted ref: a fork pull request, a pull request from a source other than a GitHub App, an internally-triggered run without a trusted emitter. Default false. The build is NOT sandboxed — it runs arbitrary RUN commands on the agent host's container daemon.
     arg value required=true :: 
     --org <id> mandatory=true :: Org id
     --format <format> mandatory=false default=table :: Output format: json|table
@@ -226,11 +226,15 @@ Commands:
   allow-http-npm [options] <value>                     Permit plain http:// npm registry URLs in
                                                        workflow registries:. Default false; loopback
                                                        / *.local are always allowed regardless.
-  allow-untrusted-dockerfile-builds [options] <value>  Permit an untrusted ref (fork PR) to build a
-                                                       job's container image from a Dockerfile.
-                                                       Default false. The build is NOT sandboxed —
-                                                       it runs arbitrary RUN commands on the agent
-                                                       host's container daemon.
+  allow-untrusted-dockerfile-builds [options] <value>  Permit an untrusted ref to build a job's
+                                                       container image from a Dockerfile. Examples
+                                                       of an untrusted ref: a fork pull request, a
+                                                       pull request from a source other than a
+                                                       GitHub App, an internally-triggered run
+                                                       without a trusted emitter. Default false. The
+                                                       build is NOT sandboxed — it runs arbitrary
+                                                       RUN commands on the agent host's container
+                                                       daemon.
   user-cache                                           Manage per-org user-facing cache quota +
                                                        entry TTL (null = cluster default)
   artifacts                                            Manage per-org artifact quota / TTL / size
@@ -274,8 +278,10 @@ Options:
 exports[`org-settings help pin > org-settings allow-untrusted-dockerfile-builds --help is unchanged 1`] = `
 "Usage: kici-admin org-settings allow-untrusted-dockerfile-builds [options] <value>
 
-Permit an untrusted ref (fork PR) to build a job's container image from a Dockerfile. Default false.
-The build is NOT sandboxed — it runs arbitrary RUN commands on the agent host's container daemon.
+Permit an untrusted ref to build a job's container image from a Dockerfile. Examples of an untrusted
+ref: a fork pull request, a pull request from a source other than a GitHub App, an
+internally-triggered run without a trusted emitter. Default false. The build is NOT sandboxed — it
+runs arbitrary RUN commands on the agent host's container daemon.
 
 Options:
   --org <id>         Org id

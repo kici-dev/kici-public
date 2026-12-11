@@ -74,6 +74,33 @@ describe('buildRelayReinject', () => {
     });
   });
 
+  // fails-when: the replay keeps the captured Platform event instead of the
+  // event the verifier resolved from the source config.
+  it('processes the event the verifier resolved, not the captured one', async () => {
+    const seams = makeSeams({
+      verify: vi.fn(async () => ({ result: 'accepted', event: 'push' })),
+      resolveProvider: () => 'generic',
+    });
+    await buildRelayReinject(seams)(
+      delivery({ routingKey: 'generic:org-1:src-1', event: 'default' }),
+    );
+    const info = (seams.process as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(info.event).toBe('push');
+  });
+
+  // fails-when: the replay drops the verifier's gate, so a replayed delivery
+  // skips the source's allowed-events filter and idempotency window.
+  it("hands the verifier's generic gate to process", async () => {
+    const genericGate = { sourceId: 'src-1', idempotencyKey: 'k1', filteredReason: null };
+    const seams = makeSeams({
+      verify: vi.fn(async () => ({ result: 'accepted', event: 'push', genericGate })),
+      resolveProvider: () => 'generic',
+    });
+    await buildRelayReinject(seams)(delivery({ routingKey: 'generic:org-1:src-1' }));
+    const verified = (seams.process as ReturnType<typeof vi.fn>).mock.calls[0]![1];
+    expect(verified.genericGate).toEqual(genericGate);
+  });
+
   it('returns skipped when the delivery no longer verifies', async () => {
     const seams = makeSeams({
       verify: vi.fn(async () => ({ result: 'rejected_unknown_source' })),

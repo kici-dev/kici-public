@@ -409,13 +409,34 @@ When using the Platform relay, generic webhooks follow the same path as GitHub w
 1. External service POSTs to `https://<platform>/webhook/<orgId>/generic/<sourceId>`
 2. Platform relays the raw body and headers via WebSocket to the orchestrator using routing key `generic:<orgId>:<sourceId>`
 3. Orchestrator verifies the request with the source's verification method (HMAC, bearer token, IP allowlist, or none)
-4. Orchestrator processes the webhook through the normal pipeline
+4. Orchestrator reads the event type with the source's `eventTypeHeader` / `eventTypePath`, as on the direct route
+5. Orchestrator applies the source's idempotency-key window and `allowedEvents` filter, as on the direct route
+6. Orchestrator processes the webhook through the normal pipeline
+
+The orchestrator acknowledges a verified delivery before step 5, so the Platform answers 200 `{ "status": "routed" }` also for a delivery that the window or the filter drops. The direct route answers such a delivery with 200 too. A dropped delivery starts no run and writes no row in the orchestrator's event log; the orchestrator writes an info log line with the delivery id and the reason. A delivery that the orchestrator shed under load and replays later already has a `shed` row. When the window or the filter drops the replay, the row changes to `duplicate`, or to `received` with the reason.
+
+The Platform forwards the headers of the request as the sender sent them, so the headers that a source names reach the orchestrator. Examples are `X-Gitea-Event`, `X-Forgejo-Signature` and `X-Gitlab-Token`. The Platform does not forward these headers:
+
+- hop-by-hop headers, such as `Connection` and `Transfer-Encoding`, and the headers that `Connection` names
+- `Host`, `Content-Length` and `Expect`
+- `Cookie`
+- the headers that its own proxy adds: `Forwarded`, `Via`, `X-Forwarded-*` and `X-Real-IP`. The orchestrator gets the client IP from the Platform as a separate value.
 
 The Platform resolves the source by both the routing key and the URL's `orgId`, and it refuses to register a `generic:` routing key whose organization segment is not the organization the orchestrator authenticated as. So the three values above stay one value end to end, and a source another organization registered under your key can never receive your deliveries.
 
-The Platform stores no verification secrets for any method. With a bearer token, the Platform forwards the `Authorization` header, so it does see the token in transit. With an IP allowlist, the orchestrator checks the client IP that the Platform reports. Use HMAC when the relay must not be able to produce a valid request.
+The Platform keeps no verification secret in its configuration for any method. With a bearer token or an API key, the token travels in a request header, such as `Authorization` or `X-Gitlab-Token`. The Platform forwards that header, so the token passes through the Platform. When no orchestrator answers, or the Platform's database is degraded, the Platform stores the request with its headers in its delivery buffer. The token then stays in that buffer until the Platform relays the request, or until the buffer removes a request it cannot deliver. With an IP allowlist, the orchestrator checks the client IP that the Platform reports. Use HMAC when the relay must not be able to produce a valid request.
 
-The Platform also deduplicates before it relays, on two keys: the delivery id (`X-Delivery-ID` or `X-Request-ID`), and the raw body bytes against deliveries it accepted for the same source within the last minute. A second POST with the same body inside that minute is answered 200 `{ "status": "duplicate" }` and not relayed, whatever delivery id it carries. This is what collapses a provider that emits one event twice. A sender that means to fire the same event twice within a minute must vary the body -- a timestamp or nonce field is enough. The orchestrator's own `dedupWindowSeconds` / idempotency-key window applies after the relay and is unaffected.
+The Platform gives each request a delivery id. It returns this id as `event_id`, and the orchestrator's event log records the delivery under the same id. The Platform takes the first of these headers that the request carries:
+
+1. `X-Delivery-ID`
+2. the delivery header of a forge: `X-Forgejo-Delivery`, `X-Gitea-Delivery`, `X-Gogs-Delivery` or `X-GitHub-Delivery`, or `Idempotency-Key` on a request with an `X-Gitlab-Event` header
+3. `X-Request-ID`
+
+When the request carries none of them, the Platform makes a random id.
+
+The Platform's event log records an event name for each request. The Platform takes `X-Event-Type`, else the event header of a forge (`X-Gitea-Event`, `X-Forgejo-Event`, `X-Gogs-Event`, `X-Gitlab-Event` or `X-GitHub-Event`), else `default`. This name is only a label. For trigger matching, the orchestrator resolves the event from the settings of the source (step 4).
+
+The Platform also deduplicates before it relays, on two keys: the delivery id, and the raw body bytes against deliveries it accepted for the same source within the last minute. A second POST with the same body inside that minute is answered 200 `{ "status": "duplicate" }` and not relayed, whatever delivery id it carries. This is what collapses a provider that emits one event twice. A sender that means to fire the same event twice within a minute must vary the body -- a timestamp or nonce field is enough. The orchestrator's own `dedupWindowSeconds` / idempotency-key window then applies to the deliveries that the Platform relays (step 5).
 
 ## Cross-repo trust
 

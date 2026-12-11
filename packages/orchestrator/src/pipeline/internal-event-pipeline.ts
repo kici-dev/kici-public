@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { createLogger } from '@kici-dev/shared';
 import {
   ExecutionRunStatus,
-  TRIGGER_EVENT_TYPES,
+  TriggerEventTypeSchema,
   TrustTierSchema,
   resolveScheduleInputs,
 } from '@kici-dev/engine';
@@ -55,8 +55,6 @@ export const InternalSystemEventName = z.enum([
   '__workflows_failed_batch',
   '__job_complete',
 ]);
-
-const TriggerEventType = z.enum(TRIGGER_EVENT_TYPES);
 
 const INTERNAL_EVENT_PREFIX = '__';
 
@@ -141,15 +139,15 @@ export function deriveInternalEventIdentity(eventName: string): {
 } {
   if (eventName === InternalSystemEventName.enum.__schedule_fire) {
     return {
-      jobConfigType: TriggerEventType.enum.schedule,
-      triggerEvent: TriggerEventType.enum.schedule,
+      jobConfigType: TriggerEventTypeSchema.enum.schedule,
+      triggerEvent: TriggerEventTypeSchema.enum.schedule,
     };
   }
   if (eventName.startsWith(INTERNAL_EVENT_PREFIX)) {
     const stripped = eventName.slice(INTERNAL_EVENT_PREFIX.length);
     return { jobConfigType: stripped, triggerEvent: stripped };
   }
-  return { jobConfigType: TriggerEventType.enum.kici_event, triggerEvent: eventName };
+  return { jobConfigType: TriggerEventTypeSchema.enum.kici_event, triggerEvent: eventName };
 }
 
 /**
@@ -161,9 +159,9 @@ export function deriveInternalEventIdentity(eventName: string): {
 function isFailureLifecycleDispatch(workflow: LockWorkflow, decision: WorkflowDecision): boolean {
   const matched = workflow.triggers?.[decision.matchedTrigger ?? -1];
   if (!matched) return false;
-  if (matched._type === TriggerEventType.enum.workflows_failed_batch) return true;
+  if (matched._type === TriggerEventTypeSchema.enum.workflows_failed_batch) return true;
   return (
-    matched._type === TriggerEventType.enum.workflow_complete &&
+    matched._type === TriggerEventTypeSchema.enum.workflow_complete &&
     Array.isArray(matched.status) &&
     matched.status.includes(ExecutionRunStatus.enum.failed)
   );
@@ -184,7 +182,7 @@ function resolveInternalDispatchInputs(
   payload: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
   const scheduleTriggers = (workflow.triggers ?? []).filter(
-    (t): t is LockScheduleTrigger => t._type === TriggerEventType.enum.schedule,
+    (t): t is LockScheduleTrigger => t._type === TriggerEventTypeSchema.enum.schedule,
   );
   if (scheduleTriggers.length === 0) return undefined;
   const firedCron = typeof payload.cronExpression === 'string' ? payload.cronExpression : undefined;

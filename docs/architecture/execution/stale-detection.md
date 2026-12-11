@@ -72,7 +72,7 @@ The per-job heartbeat (60s) is separate from the WebSocket-level heartbeat (30s)
 
 ## Detection flow
 
-`StaleRunDetector` runs a periodic scan at a configurable interval (default 60s). Each scan consists of five sub-scans (A, B, C, F, G) followed by two post-scan steps (E, D):
+`StaleRunDetector` runs a periodic scan at a configurable interval (default 60s). Each scan runs the sub-scans A, B, C, F and G, followed by the post-scan steps E, H and D:
 
 ### Sub-scan A: stale running jobs (heartbeat present)
 
@@ -129,11 +129,35 @@ In a cluster the last job of a run may report to a sibling coordinator, which fi
 
 ### Post-scan E: held run expiry
 
-If a `HeldRunStore` is configured, routes every hold whose expiry deadline has passed. A job- or workflow-scoped hold fails its run with an `Approval expired` reason. A step-scoped hold tells the waiting agent to fail the step. It then calls `heldRunStore.expireOverdue()` to mark those holds `expired`. This is a separate concern from heartbeat-based staleness -- held runs are waiting for reviewer approval, not executing.
+If a `HeldRunStore` is configured, calls `heldRunStore.expireOverdue()`, which flips every pending hold past its expiry deadline to `expired` and returns the rows it flipped. The flip is the claim: the scan routes only those rows, so a hold a reviewer approved or rejected in the meantime is never also expired. A job-scoped hold fails its job through `ExecutionTracker.onJobStatus` with an `Approval expired` reason. A workflow-scoped hold fails its run. A step-scoped hold tells the waiting agent to fail the step. This is a separate concern from heartbeat-based staleness -- held runs are waiting for reviewer approval, not executing.
+
+### Post-scan H: stranded held jobs
+
+Calls the sweep that `createStrandedHeldJobSweep` builds. It finds each job-scoped hold that has these properties:
+
+- the hold is `rejected` or `expired`;
+- the decision is more than two minutes old;
+- the run is live, and the job row is still a non-terminal `needs-pending-` placeholder;
+- no `dispatch_queue` row exists for the run and the job.
+
+It ends each such job through `endHeldJob`, with the job-status path a decision uses. Each scan takes up to 100 holds, oldest decision first. The next scan continues after the last hold that the scan took, and a scan that finds fewer than 100 holds sends the next scan back to the oldest. So a job whose ending keeps failing never keeps a later job from its retry, and a decision of any age is retried.
+
+A decision normally ends its job at once. This post-scan retries the cases where that ending did not finish:
+
+- the decision landed before the placeholder was registered;
+- a read of the ending threw;
+- `ExecutionTracker.onJobStatus` threw after the ending claimed the pending dispatch context.
+
+The retry ends the job even when the pending context is already claimed. The job was never dispatched:
+
+- the dispatcher writes the `dispatch_queue` row before it sends a job to an agent, and no such row exists;
+- the dispatch gate refuses a job with a `rejected` or `expired` hold.
+
+The two-minute wait keeps the retry from racing a decision or a dispatch still in flight. Two coordinators can still end the job at the same time: two retries, or a retry and a decision on another hold of the job. Each ending writes the job status with the `exclusive` option of `ExecutionTracker.onJobStatus`. The job row accepts only one terminal write, and only the ending whose write it accepts runs the job-status fan-out.
 
 ### Post-scan D: batch run completion
 
-After all sub-scans and held run expiry, collects the unique `runId` values of all affected jobs and calls `completeRunIfAllJobsTerminal()` for each. This checks if all jobs in the run have reached terminal state and, if so, updates the `execution_runs` row.
+After all sub-scans and post-scans, collects the unique `runId` values that the sub-scans A, B, C and F found and calls `completeRunIfAllJobsTerminal()` for each. Held run expiry and the stranded held job retry add no run here: their runs finalize through `ExecutionTracker.onJobStatus`. This checks if all jobs in the run have reached terminal state and, if so, updates the `execution_runs` row.
 
 ## Status model
 

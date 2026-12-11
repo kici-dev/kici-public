@@ -13,7 +13,7 @@ import { DuplicateSourceError, type SourceStore } from '../sources/source-store.
 import { validateGitHubSource } from '../sources/source-validator.js';
 import { displayedSourceConfig, githubAppConfigOf } from '../sources/github-source-config.js';
 import { parseGithubWebUrl } from '../providers/github/github-host.js';
-import type { GitHubAppConfig } from '../providers/github/auth.js';
+import { createSignedAppOctokit, type GitHubAppConfig } from '../providers/github/auth.js';
 import { WebhookUrlNote, type WebhookUrlResolution } from '../sources/webhook-url-resolvers.js';
 import { createLogger, toErrorMessage } from '@kici-dev/shared';
 import { enforceRoutingKeyScope, requireUnscopedToken } from '../secrets/routing-key-scope.js';
@@ -25,10 +25,12 @@ import {
 } from '../providers/github/manifest.js';
 import { redeliverWindow, type RedeliverWindowResult } from '../providers/github/deliveries.js';
 import {
+  GithubAppRequestError,
+  NotGithubSourceError,
+  SourceNotFoundError,
   refreshGithubSourceIdentity,
   refreshResolvedGithubSource,
-  type FetchGithubAppIdentity,
-  type FetchGithubAppInstallations,
+  type GithubAppApi,
   type RefreshResult,
 } from '../github-app-name-refresher/github-app-name-refresher.js';
 import { type AdminEnv, createAdminApp, requireUnscoped } from './admin-env.js';
@@ -71,13 +73,11 @@ interface SourceRouteDeps {
    */
   resolveSourceIngressUrl?: (row: { id: string; customerId: string | null }) => string | null;
   /**
-   * Fetch a GitHub App's authoritative `{ name, slug }`, events and
-   * permissions, for the `source refresh` route. Test seam; defaults to
-   * `fetchGithubAppIdentity`.
+   * The GitHub App calls of the `source refresh` routes. Test seam; defaults to
+   * `createSignedAppOctokit`, `fetchGithubAppIdentity` and
+   * `listGithubAppInstallations`.
    */
-  fetchAppIdentity?: FetchGithubAppIdentity;
-  /** For the `source refresh` route. Test seam; defaults to `listGithubAppInstallations`. */
-  fetchAppInstallations?: FetchGithubAppInstallations;
+  githubApp?: GithubAppApi;
   /** Test seam; defaults to `redeliverWindow`. */
   redeliverDeliveries?: RedeliverDeliveries;
   /**
@@ -374,9 +374,11 @@ export function createSourceRoutes(deps: SourceRouteDeps): Hono<AdminEnv> {
     }
   });
 
-  const fetchAppIdentity = deps.fetchAppIdentity ?? ((creds) => fetchGithubAppIdentity(creds));
-  const fetchAppInstallations =
-    deps.fetchAppInstallations ?? ((creds) => listGithubAppInstallations(creds));
+  const githubApp: GithubAppApi = deps.githubApp ?? {
+    createClient: createSignedAppOctokit,
+    fetchIdentity: fetchGithubAppIdentity,
+    fetchInstallations: listGithubAppInstallations,
+  };
 
   // POST /api/v1/admin/sources/refresh-all -- the per-source refresh below, for
   // every GitHub source. Registered before the parameterized refresh route so
@@ -389,14 +391,7 @@ export function createSourceRoutes(deps: SourceRouteDeps): Hono<AdminEnv> {
       const errors: Array<{ routingKey: string; error: string }> = [];
       for (const row of githubSources) {
         try {
-          results.push(
-            await refreshResolvedGithubSource(
-              deps.sourceStore,
-              row,
-              fetchAppIdentity,
-              fetchAppInstallations,
-            ),
-          );
+          results.push(await refreshResolvedGithubSource(deps.sourceStore, row, githubApp));
         } catch (err) {
           errors.push({ routingKey: row.routing_key, error: toErrorMessage(err) });
         }
@@ -414,23 +409,20 @@ export function createSourceRoutes(deps: SourceRouteDeps): Hono<AdminEnv> {
   // (`GET /app/installations`). The DB write (when drifted) fires the
   // `sources_change` trigger, which re-registers to the Platform.
   app.post('/sources/:routingKey/refresh', async (c) => {
+    const routingKey = c.req.param('routingKey');
     try {
-      const routingKey = c.req.param('routingKey');
       const denied = enforceRoutingKeyScope(c, routingKey);
       if (denied) return denied;
-      const result = await refreshGithubSourceIdentity(
-        deps.sourceStore,
-        routingKey,
-        fetchAppIdentity,
-        fetchAppInstallations,
-      );
+      const result = await refreshGithubSourceIdentity(deps.sourceStore, routingKey, githubApp);
       return c.json(result);
     } catch (err) {
       const message = toErrorMessage(err);
-      // A missing or non-GitHub source is a client error, not a 500.
-      const status = /not found|not a github source/i.test(message) ? 400 : 500;
-      if (status === 500) logger.error('Failed to refresh source', { error: message });
-      return c.json({ error: message }, status);
+      if (err instanceof SourceNotFoundError || err instanceof NotGithubSourceError) {
+        return c.json({ error: message }, 400);
+      }
+      const status = err instanceof GithubAppRequestError ? 502 : 500;
+      logger.error('Failed to refresh source', { routingKey, status, error: message });
+      return c.json({ error: `${routingKey}: ${message}` }, status);
     }
   });
 

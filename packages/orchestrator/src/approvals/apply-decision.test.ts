@@ -31,6 +31,7 @@ function makeDeps(store: any, overrides: Partial<ApplyDecisionDeps> = {}): Apply
     allowSelfApproval: true,
     resolveTriggererSub: vi.fn().mockResolvedValue('u-triggerer'),
     onJobRelease: vi.fn().mockResolvedValue(undefined),
+    onJobReject: vi.fn().mockResolvedValue(undefined),
     onStepRelease: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
@@ -325,8 +326,119 @@ describe('applyDecision', () => {
     expect(onStepReject).not.toHaveBeenCalled();
   });
 
+  describe('fails the job of a rejected job-scoped hold', () => {
+    it('hands the hold and the rejecter’s reason to onJobReject', async () => {
+      const store = makeStore({ getById: vi.fn().mockResolvedValue(pendingHold) });
+      const onJobReject = vi.fn().mockResolvedValue(undefined);
+      const result = await applyAndSettle(makeDeps(store, { onJobReject }), {
+        heldRunId: 'hr-1',
+        actorSub: 'u-alice',
+        decision: 'reject',
+        reason: 'wrong branch',
+      });
+      // fails-when: the job arm has no delegate, so the run waits forever on the job.
+      expect(onJobReject).toHaveBeenCalledTimes(1);
+      expect(onJobReject).toHaveBeenCalledWith(
+        pendingHold,
+        'Approval rejected for job hold: wrong branch',
+      );
+      await expect(result.consequence).resolves.toEqual({ ok: true });
+    });
+
+    it('records the bare reason when the rejecter gave none', async () => {
+      const store = makeStore({ getById: vi.fn().mockResolvedValue(pendingHold) });
+      const onJobReject = vi.fn().mockResolvedValue(undefined);
+      await applyAndSettle(makeDeps(store, { onJobReject }), {
+        heldRunId: 'hr-1',
+        actorSub: 'u-alice',
+        decision: 'reject',
+      });
+      expect(onJobReject.mock.calls[0][1]).toBe('Approval rejected for job hold');
+    });
+
+    it('leaves a step-scoped reject to the agent', async () => {
+      // breaks-if-wrong: failing the job on a step reject would skip the agent's
+      // own step failure.
+      const stepHold = { ...pendingHold, hold_scope: 'step', step_index: 2 };
+      const store = makeStore({ getById: vi.fn().mockResolvedValue(stepHold) });
+      const onJobReject = vi.fn().mockResolvedValue(undefined);
+      const onStepReject = vi.fn().mockResolvedValue(undefined);
+      await applyAndSettle(makeDeps(store, { onJobReject, onStepReject }), {
+        heldRunId: 'hr-1',
+        actorSub: 'u-alice',
+        decision: 'reject',
+        reason: 'no',
+      });
+      expect(onStepReject).toHaveBeenCalledWith('hr-1', 'no');
+      expect(onJobReject).not.toHaveBeenCalled();
+    });
+
+    it('leaves a workflow-scoped reject to onWorkflowReject, which cancels the run', async () => {
+      // breaks-if-wrong: a workflow reject must keep ending the run `cancelled`.
+      const workflowHold = {
+        ...pendingHold,
+        hold_scope: 'workflow',
+        job_id: installGateJobId('CI'),
+      };
+      const store = makeStore({ getById: vi.fn().mockResolvedValue(workflowHold) });
+      const onJobReject = vi.fn().mockResolvedValue(undefined);
+      const onWorkflowReject = vi.fn().mockResolvedValue(true);
+      await applyAndSettle(makeDeps(store, { onJobReject, onWorkflowReject }), {
+        heldRunId: 'hr-1',
+        actorSub: 'u-alice',
+        decision: 'reject',
+      });
+      expect(onWorkflowReject).toHaveBeenCalledTimes(1);
+      expect(onJobReject).not.toHaveBeenCalled();
+    });
+
+    it('fails the job before it settles the security check, as an expiry does', async () => {
+      // breaks-if-wrong: a security job hold's `KiCI Security` check must still
+      // complete, attributed to the rejecter.
+      const order: string[] = [];
+      const store = makeStore({ getById: vi.fn().mockResolvedValue(pendingHold) });
+      const onJobReject = vi.fn().mockImplementation(async () => {
+        order.push('fail');
+      });
+      const settleSecurityCheck = vi.fn().mockImplementation(async () => {
+        order.push('settle');
+        return true;
+      });
+      await applyAndSettle(makeDeps(store, { onJobReject, settleSecurityCheck }), {
+        heldRunId: 'hr-1',
+        actorSub: 'u-alice',
+        decision: 'reject',
+        reason: 'no',
+      });
+      expect(order).toEqual(['fail', 'settle']);
+      expect(settleSecurityCheck).toHaveBeenCalledWith({
+        hold: pendingHold,
+        outcome: HoldOutcome.Rejected,
+        actorSub: 'u-alice',
+        reason: 'no',
+      });
+    });
+
+    it('still settles the check when the job failure throws, and reports the throw', async () => {
+      const store = makeStore({ getById: vi.fn().mockResolvedValue(pendingHold) });
+      const onJobReject = vi.fn().mockRejectedValue(new Error('fail job exploded'));
+      const settleSecurityCheck = vi.fn().mockResolvedValue(true);
+      const result = await applyDecision(makeDeps(store, { onJobReject, settleSecurityCheck }), {
+        heldRunId: 'hr-1',
+        actorSub: 'u-alice',
+        decision: 'reject',
+      });
+      expect(result).toMatchObject({ accepted: true, status: 'rejected' });
+      await expect(result.consequence).resolves.toEqual({
+        ok: false,
+        error: 'fail job exploded',
+      });
+      expect(settleSecurityCheck).toHaveBeenCalledTimes(1);
+    });
+  });
+
   /**
-   * The row leaves `pending` here and `listOverdue` sees only pending rows, so
+   * The row leaves `pending` here and the expiry sweep claims only pending rows, so
    * only this applier can terminalize the hold's `KiCI Security` check.
    */
   describe('terminalizes the security check of the hold it just ended', () => {
@@ -394,7 +506,7 @@ describe('applyDecision', () => {
       expect(settleSecurityCheck).not.toHaveBeenCalled();
     });
 
-    it('settles a rejected JOB-scoped hold, which has no delegate at all', async () => {
+    it('settles a rejected JOB-scoped hold, whose job failure writes no security check', async () => {
       const store = makeStore({ getById: vi.fn().mockResolvedValue(pendingHold) });
       const settleSecurityCheck = vi.fn().mockResolvedValue(true);
       const onWorkflowReject = vi.fn().mockResolvedValue(true);

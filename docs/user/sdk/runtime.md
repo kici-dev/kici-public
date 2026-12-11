@@ -159,6 +159,7 @@ All types are exported from `@kici-dev/sdk` as type-only imports.
 | `DynamicGroupRef`             | Reference returned by `dynamicGroup()`                                                                                                      |
 | `NeedsContext`                | The `ctx.needs` map, keyed by job or group name                                                                                             |
 | `NeedEntry`                   | One `ctx.needs` value: `{ result, status }` for a job, an array of `GroupNeedEntry` for a group, or an `InvokeNeedEntry` for an invoke gate |
+| `SingleNeedEntry`             | Single-job need: `{ result, status }`; `result` keys the job's outputs by step name                                                         |
 | `GroupNeedEntry`              | One group member: `{ name, result, status }`                                                                                                |
 | `InvokeNeedEntry`             | Invoke-gate need: `{ result: InvokeResult[] }`, one entry per triggered run                                                                 |
 | `InvokeResult`                | One invoked run: `{ repo, workflow, runId, status, outputs }`                                                                               |

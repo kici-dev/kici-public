@@ -2019,6 +2019,52 @@ describe('PlatformClient', () => {
       const relay = onWebhookRelay.mock.calls[0]![0] as { payload: unknown; routingKey: string };
       expect(relay.routingKey).toBe('github:12345');
       expect(relay.payload).toEqual({ foo: 1 });
+      // breaks-if-wrong: an outcome without `event` keeps the Platform's event.
+      expect((relay as unknown as { event: string }).event).toBe('push');
+    });
+
+    // fails-when: the relay ignores the verifier's event and keeps the
+    // Platform's `default`, which is how a relayed forge push lost its event.
+    it("processes the verifier's resolved event in place of the Platform's", async () => {
+      const onWebhookRelay = vi.fn().mockResolvedValue(undefined);
+      const onVerifyInbound = vi
+        .fn()
+        .mockResolvedValue({ result: 'accepted' as const, event: 'pull_request' });
+      const client = createClient({ onWebhookRelay, onVerifyInbound });
+      const mock = authenticateClient(client);
+
+      const body = '{"foo":1}';
+      simulateMessage(mock, { ...makeStartFrame('m-ev', body, 1), event: 'default' });
+      simulateMessage(mock, makeChunk('m-ev', 0, body, true));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(onWebhookRelay).toHaveBeenCalledTimes(1);
+      const relay = onWebhookRelay.mock.calls[0]![0] as { event: string };
+      expect(relay.event).toBe('pull_request');
+    });
+
+    // fails-when: the client drops the verify outcome, so the relay handler
+    // never sees the source's gate and processes filtered or duplicate deliveries.
+    it('hands the accepting verify outcome to onWebhookRelay', async () => {
+      const onWebhookRelay = vi.fn().mockResolvedValue(undefined);
+      const outcome = {
+        result: 'accepted' as const,
+        event: 'push',
+        genericGate: { sourceId: 'src-1', idempotencyKey: 'k1', filteredReason: null },
+      };
+      const client = createClient({
+        onWebhookRelay,
+        onVerifyInbound: vi.fn().mockResolvedValue(outcome),
+      });
+      const mock = authenticateClient(client);
+
+      const body = '{"foo":1}';
+      simulateMessage(mock, makeStartFrame('m-gate', body, 1));
+      simulateMessage(mock, makeChunk('m-gate', 0, body, true));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(onWebhookRelay).toHaveBeenCalledTimes(1);
+      expect(onWebhookRelay.mock.calls[0]![1]).toEqual(outcome);
     });
 
     it('sheds before verify: ACKs shed_retry_later and never verifies or runs the pipeline', async () => {

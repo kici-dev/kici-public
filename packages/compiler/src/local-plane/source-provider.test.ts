@@ -121,6 +121,53 @@ describe('LocalSourceProvider resolveWorkdir', () => {
     await wd.cleanup();
   });
 
+  it('leaves out a file removed after the selection listed it', async () => {
+    fs.writeFileSync(path.join(repo, 'committed.txt'), 'dirty\n');
+    fs.writeFileSync(path.join(repo, 'vanishing.tmp'), 'swap\n');
+    fs.writeFileSync(path.join(repo, 'kept.txt'), 'kept\n');
+    const realCopy = fsp.copyFile;
+    // Removes the file between the selection and the copy, as a live swap file can.
+    const copy = vi.spyOn(fsp, 'copyFile').mockImplementation(async (src, dest, mode) => {
+      if (String(src).endsWith('vanishing.tmp') || String(src).endsWith('committed.txt')) {
+        fs.rmSync(String(src));
+      }
+      return realCopy(src, dest, mode);
+    });
+    try {
+      // fails-when: the vanished file's ENOENT fails the whole run
+      const wd = await resolveWorkdir({ inPlace: false, repoRoot: repo });
+      try {
+        expect(fs.existsSync(path.join(wd.dir, 'vanishing.tmp'))).toBe(false);
+        // fails-when: a tracked file deleted mid-copy keeps its HEAD content in the clone
+        expect(fs.existsSync(path.join(wd.dir, 'committed.txt'))).toBe(false);
+        // breaks-if-wrong: a file still present is copied and committed
+        const show = execFileSync('git', ['show', `${wd.sha}:kept.txt`], {
+          cwd: wd.dir,
+          encoding: 'utf8',
+        });
+        expect(show).toBe('kept\n');
+      } finally {
+        await wd.cleanup();
+      }
+    } finally {
+      copy.mockRestore();
+    }
+  });
+
+  it('still fails on an ENOENT whose source file exists', async () => {
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'new\n');
+    const missing = Object.assign(new Error('ENOENT: no such file or directory'), {
+      code: 'ENOENT',
+    });
+    const copy = vi.spyOn(fsp, 'copyFile').mockRejectedValueOnce(missing);
+    try {
+      // fails-when: every ENOENT is read as a vanished source, so a file still present is dropped
+      await expect(resolveWorkdir({ inPlace: false, repoRoot: repo })).rejects.toThrow(/ENOENT/);
+    } finally {
+      copy.mockRestore();
+    }
+  });
+
   it('removes the isolated clone when applying the overlay fails', async () => {
     const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'kici-src-tmpbase-'));
     const previousTmpdir = process.env.KICI_TMPDIR;

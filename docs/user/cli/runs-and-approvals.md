@@ -34,6 +34,8 @@ By default, `kici run <event> --local` executes steps inside an **isolated tmp c
 
 The isolated checkout holds the same files that `kici run remote` uploads: your current working tree minus gitignored files, with `.kiciignore` applied to local changes. The CLI clones your repository into a temp directory at your current `HEAD`. It copies your local changes on top (modified, staged, and untracked-but-not-ignored files), removes locally deleted files, and commits the result on your current branch. The agent then clones that temp repository at the job's [`checkout` depth](../sdk/core.md#checkout-depth-and-tags). Steps that read git metadata see a real `.git`, with your uncommitted changes as the last commit.
 
+A file that disappears while the CLI copies your changes, such as an editor swap file, is left out of the checkout, the same as a locally deleted file.
+
 The checkout is a fresh temp directory named `kici-local-run-<random>` under the system temp directory (for example, `/tmp/kici-local-run-ab12cd`).
 
 Cleanup policy:
@@ -78,8 +80,8 @@ kici run push --local --in-place
 # Force the throwaway/offline plane
 kici run push --local --offline
 
-# Environment variable overrides
-kici run push --local --env NODE_ENV=test --env CI=true
+# Dispatch with an event type and a client payload ({ "action": ..., "client_payload": ... })
+kici run dispatch --local --payload dispatch.json
 
 # Quiet mode (summary only, no streaming)
 kici run push --local --quiet
@@ -754,7 +756,7 @@ for `--quiet`.
 
 ### kici reject
 
-Reject a held [approval gate](../approvals.md). A rejection fails the held element and the run. A reason is required.
+Reject a held [approval gate](../approvals.md). A rejected step or job gate fails its step or job, and the run fails when its other jobs end. A rejected workflow gate cancels the run. A reason is required.
 
 ```bash
 kici reject <run-id> --reason <text> [options]
@@ -791,7 +793,7 @@ kici approve abc123 --job migrate-and-deploy --step 1
 kici approve abc123 --job deploy-production --hold-type security
 ```
 
-With no option, the command acts on the run's only pending hold. When the run has several, it fails and lists them. `--step` requires `--job`. `--hold-type <reviewer|timer|concurrency|security>` narrows the match to one hold type, for example for a job that carries both a `requireApproval` gate and a security context gate. When nothing else separates two holds, pass the hold id from the error listing with `--hold <id>`, which ignores the other options. `kici reject` selects the hold the same way.
+With no option, the command acts on the run's only pending hold. When the run has several, it fails and lists them. `--step` requires `--job`. `--hold-type <reviewer|timer|concurrency|security>` narrows the match to one hold type, for example for a job that carries both an `approval` gate and a security context gate. When nothing else separates two holds, pass the hold id from the error listing with `--hold <id>`, which ignores the other options. `kici reject` selects the hold the same way.
 
 You must be eligible for at least one unsatisfied clause (a member of a named team, or a named user). You must also hold the permission that matches the hold's type — `ci_trust:write` for a **security** hold, `contexts:admin` for a **wait-timer** hold, `contexts:write` for every other hold. The server enforces this, so the same rule applies to the dashboard and to an AI agent's tools. The command reports whether the element was released, how many clauses remain, or that it was rejected.
 

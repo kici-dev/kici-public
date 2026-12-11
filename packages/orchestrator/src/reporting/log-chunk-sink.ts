@@ -86,7 +86,7 @@ export function createLogChunkSink(
       // complete during the lookup, and its drain must wait for this chunk and seal it.
       // fails-when: a drain that starts during the name lookup seals the run
       // without this chunk, and the chunk's segment is never sealed
-      logWriter.trackPending(chunk.runId, write);
+      logWriter.trackPending(chunk.runId, chunk.jobId, write);
 
       // Approximate: sum of line lengths plus one newline each.
       const byteCount = chunk.lines.reduce((sum, line) => sum + line.length + 1, 0);

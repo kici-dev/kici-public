@@ -58,7 +58,7 @@ Each writes its own `held_runs` row, and **both** must be released before the jo
 
 Two consequences follow from there being two rows rather than one.
 
-The rows carry **independent expiries**, and whichever deadline arrives first fails the run. The approval row uses the gate's own `timeout`, or the org's `approval_expiry_seconds` when the gate set none. The `context_trust` row uses the context's `hold_expiry_seconds`. Their defaults differ by a factor of 24, so the security row is usually the one that expires first.
+The rows carry **independent expiries**, and whichever deadline arrives first fails the job. The approval row uses the gate's own `timeout`, or the org's `approval_expiry_seconds` when the gate set none. The `context_trust` row uses the context's `hold_expiry_seconds`. Their defaults differ by a factor of 24, so the security row is usually the one that expires first.
 
 The commit still carries **one** `KiCI Security` check run, shared by every hold on that commit. It stays pending until every hold that owns it has ended, so releasing one never turns the check green while the other still gates the job. Its description renders the approval clauses and appends a line naming the trust hold, the permission that clears it, and the `/kici approve` command. Without that line the named approver approves, the job does not run, and the text does not change.
 
@@ -82,11 +82,13 @@ Each individual decision is recorded — the approver, the decision, and which c
 
 ## Hold lifecycle and resume
 
-A hold that gates a run's dispatch puts the run at the shared `held` status — a non-terminal value on `ExecutionRunStatus`. `ExecutionJobStatus` has no `held` member: the element's `held_runs` row records what waits. There are no approval-specific statuses — every approval hold uses the same `held` status as a context hold, and resume, reject, and expire drive it to the ordinary run statuses below.
+A workflow-level `approval` holds every root job of the run, a root job being one with no `needs`. Each root job waits on a placeholder, and the other jobs wait on their `needs` edges, so no job of the run starts before the approval. A job-scoped hold gates one job: the job waits on a placeholder, and the run's other jobs go on. `ExecutionJobStatus` has no `held` member: the element's `held_runs` row records what waits. There are no approval-specific statuses.
+
+The run itself does not move to `held` for an `approval` gate. The shared `held` run status, a non-terminal value on `ExecutionRunStatus`, belongs to the two gates that hold a run before any job exists: the workflow install gate and the org trust-policy hold ([Execution status vocabulary](execution/state-machine.md#run-status-executionrunstatus)). Resume, reject, and expire drive a `held` run to the ordinary run statuses below.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> held : gate triggers hold
+    [*] --> held : install gate or trust policy holds the run
     held --> pending : approval satisfied
     held --> cancelled : rejection
     held --> failed : expiry
@@ -94,12 +96,18 @@ stateDiagram-v2
 
 On full satisfaction the held element is **resumed**, through one path shared by the dashboard and CLI approve flows:
 
-- **Job or workflow scope** — the released element is re-dispatched (enqueued for dispatch). A workflow-level hold gates the run's first dispatch; releasing it lets the run's jobs proceed.
+- **Job or workflow scope** — the released element is re-dispatched (enqueued for dispatch). Each root job a workflow-level hold held re-dispatches on approval, and the downstream jobs follow on their `needs` edges.
 - **Step scope** — the orchestrator signals the waiting agent (see [the round-trip](#step-level-round-trip)) rather than enqueuing anything.
 
-A rejection instead drives the held element to `cancelled`. An expiry fails the run with an `Approval expired` reason; for a step-scoped hold, the waiting agent fails the step instead. The stale run detector sweeps overdue holds and drives the expiry side.
+A rejection ends the held element by scope:
 
-A job whose upstream dependencies complete is re-checked against its hold rows before it dispatches, because the dependency scheduler and the approval gate are independent — the scheduler releases a job on its dependencies alone. One job can carry two hold rows at once (an explicit approval gate plus a context security gate), and the check refuses while **any** of them is still pending, so releasing one leaves the other gating. If that check cannot read the hold rows at all, it retries briefly and then refuses: the job stays pending and is re-driven by the next release or by the scheduler recovery pass on the next orchestrator start. A delayed job is recoverable; a job dispatched past an unread approval gate is not.
+- **Workflow scope** — the run is cancelled before any job starts.
+- **Job scope** — the held job fails with an `Approval rejected` reason, through the same job-status path as any failed job. The jobs that need it are skipped, the other jobs run on, and the run finalizes as `failed` when its last job ends.
+- **Step scope** — the orchestrator signals the waiting agent, which fails the step and the job.
+
+An expiry ends the element the same way, with an `Approval expired` reason, except that a workflow-scoped hold's run fails instead of being cancelled. The stale run detector sweeps overdue holds and drives the expiry side. A job that a rejection or an expiry ends completes the run's `kici/` checks when the run finalizes.
+
+A job whose upstream dependencies complete is re-checked against its hold rows before it dispatches, because the dependency scheduler and the approval gate are independent — the scheduler releases a job on its dependencies alone. One job can carry two hold rows at once: an explicit approval gate plus a context security gate. The check refuses while **any** of them is still pending, so releasing one leaves the other gating. It also refuses a job with a rejected or expired hold row, because the rejection or expiry ends that job and must not lose the job to a dispatch. If that check cannot read the hold rows at all, it retries briefly and then refuses. The job stays pending, and the next release or the scheduler recovery pass on the next orchestrator start re-drives it. A delayed job is recoverable; a job dispatched past an unread approval gate is not.
 
 ### Which release surfaces a deployment has
 

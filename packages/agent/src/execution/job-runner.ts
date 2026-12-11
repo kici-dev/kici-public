@@ -397,6 +397,8 @@ interface ActiveJob {
   abortController: AbortController;
   completionPromise: Promise<void>;
   runId: string;
+  /** Set by a force cancel: the between-jobs phase then runs no user hook. */
+  forceCancelled?: boolean;
 }
 
 /**
@@ -662,6 +664,7 @@ export class JobRunner {
 
     const completionPromise = this.runJob(dispatch, workDir, abortController).finally(async () => {
       const facts = this.betweenJobsFacts;
+      const forceCancelled = this.activeJobs.get(jobId)?.forceCancelled === true;
       this.activeJobs.delete(jobId);
       this.activeSandbox = null;
       this.betweenJobsFacts = null;
@@ -679,7 +682,7 @@ export class JobRunner {
       // Owns the workdir deletion so the out-of-band cleanup re-run can use the
       // preserved dir first. A throw here must never break the supervisor loop:
       // the job is already reported.
-      await this.runBetweenJobsPhase(facts, workDir, cleanup);
+      await this.runBetweenJobsPhase(facts, workDir, cleanup, forceCancelled);
     });
 
     this.activeJobs.set(jobId, { abortController, completionPromise, runId: dispatch.runId });
@@ -739,6 +742,7 @@ export class JobRunner {
     facts: JobRunner['betweenJobsFacts'],
     workDir: string,
     deleteWorkdir: () => Promise<void>,
+    forceCancelled: boolean,
   ): Promise<void> {
     if (!this.betweenJobsController) {
       await deleteWorkdir().catch((err) =>
@@ -751,6 +755,7 @@ export class JobRunner {
     // no sandbox, so there is nothing to reap or re-run — only delete + reset.
     const ctx: AfterJobContext = {
       completionHooksRan: facts?.completionHooksRan ?? true,
+      forceCancelled,
       jobFailed: facts?.jobFailed ?? false,
       backend: facts?.backend ?? 'bare-metal',
       declaresCleanup: facts?.declaresCleanup ?? false,
@@ -771,17 +776,18 @@ export class JobRunner {
   }
 
   /**
-   * Signals the job's abort controller and aborts the active sandbox. `_force`
-   * is ignored: no path here force-cancels.
+   * Signals the job's abort controller and aborts the active sandbox. `force`
+   * kills the runner at once, so no cancel hook runs.
    */
-  cancel(jobId: string, reason: string, _force: boolean = false): void {
+  cancel(jobId: string, reason: string, force: boolean = false): void {
     const active = this.activeJobs.get(jobId);
     if (!active) return;
 
+    if (force) active.forceCancelled = true;
     active.abortController.abort(reason);
 
     if (this.activeSandbox) {
-      this.activeSandbox.abort().catch(() => {});
+      this.activeSandbox.abort({ force }).catch(() => {});
     }
   }
 
@@ -1295,6 +1301,7 @@ export class JobRunner {
           status: r.status,
           durationMs: r.durationMs,
           ...(r.error && { error: r.error.message }),
+          ...(typeof r.error?.exitCode === 'number' && { exitCode: r.error.exitCode }),
         })),
       },
       result.secretOutputs,

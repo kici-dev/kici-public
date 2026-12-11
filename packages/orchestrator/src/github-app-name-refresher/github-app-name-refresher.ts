@@ -22,9 +22,11 @@
  */
 
 import { createLogger, toErrorMessage } from '@kici-dev/shared';
+import { SourceProvider } from '@kici-dev/engine';
 import {
   findGithubAppRequirementGaps,
   hasRequirementGaps,
+  type GithubAppClient,
   type GithubAppIdentity,
   type GithubAppInstallationGrant,
   type GithubAppRequirementGaps,
@@ -61,13 +63,18 @@ export interface RefreshableSourceStore {
   ): Promise<unknown>;
 }
 
-/** Fetch a GitHub App's authoritative identity. Matches `fetchGithubAppIdentity`. */
-export type FetchGithubAppIdentity = (creds: GitHubAppConfig) => Promise<GithubAppIdentity>;
-
-/** List a GitHub App's installations. Matches `listGithubAppInstallations`. */
-export type FetchGithubAppInstallations = (
-  creds: GitHubAppConfig,
-) => Promise<GithubAppInstallationGrant[]>;
+/** The GitHub App calls a refresh makes. */
+export interface GithubAppApi {
+  /**
+   * Build a client authenticated as the App, signing its JWT up front. Matches
+   * `createSignedAppOctokit`. A malformed key fails here, before any request.
+   */
+  createClient: (creds: GitHubAppConfig) => Promise<GithubAppClient>;
+  /** Fetch the App's authoritative identity. Matches `fetchGithubAppIdentity`. */
+  fetchIdentity: (client: GithubAppClient) => Promise<GithubAppIdentity>;
+  /** List the App's installations. Matches `listGithubAppInstallations`. */
+  fetchInstallations: (client: GithubAppClient) => Promise<GithubAppInstallationGrant[]>;
+}
 
 /** Outcome of a single source refresh: the name and slug sync plus the requirement gaps. */
 export interface RefreshResult extends GithubAppRequirementGaps {
@@ -79,36 +86,78 @@ export interface RefreshResult extends GithubAppRequirementGaps {
   newSlug: string;
 }
 
+/** No source row carries the routing key the refresh names. */
+export class SourceNotFoundError extends Error {
+  constructor(routingKey: string) {
+    super(`Source not found: ${routingKey}`);
+    this.name = 'SourceNotFoundError';
+  }
+}
+
+/** The refresh names a source whose provider is not GitHub. */
+export class NotGithubSourceError extends Error {
+  constructor(routingKey: string, provider: string) {
+    super(
+      `Source ${routingKey} is not a GitHub source (provider=${provider}); ` +
+        'name/slug sync only applies to GitHub App sources.',
+    );
+    this.name = 'NotGithubSourceError';
+  }
+}
+
+/**
+ * A request to GitHub on behalf of the App failed: GitHub answered with an
+ * error (a deleted App, a wrong App id, a refused key) or could not be reached.
+ */
+export class GithubAppRequestError extends Error {
+  constructor(message: string, options: { cause: unknown }) {
+    super(message, options);
+    this.name = 'GithubAppRequestError';
+  }
+}
+
 /**
  * Refresh one already-resolved GitHub source's identity from GitHub and persist
  * it when the name or slug drifted, then compare the App and its installations
  * with the required events and permissions. The caller supplies the row it
- * already holds, so this never lists the sources table. Throws for a non-GitHub
- * row or missing credentials. A failed installations listing throws after the
+ * already holds, so this never lists the sources table. Throws
+ * {@link NotGithubSourceError} for a non-GitHub row, {@link GithubAppRequestError}
+ * when a GitHub request fails, and a plain error for missing credentials or a key
+ * that cannot sign the App JWT. A failed installations listing throws after the
  * name and slug sync has been written, so the sync never waits on the gap check.
+ * Apart from the two typed source errors, the messages leave out the routing key:
+ * each caller names the source once.
  */
 export async function refreshResolvedGithubSource(
   sourceStore: Pick<RefreshableSourceStore, 'getSourceWithSecrets' | 'updateSource'>,
   row: SourceIdentityRow,
-  fetchIdentity: FetchGithubAppIdentity,
-  fetchInstallations: FetchGithubAppInstallations,
+  github: GithubAppApi,
 ): Promise<RefreshResult> {
-  if (row.provider !== 'github') {
-    throw new Error(
-      `Source ${row.routing_key} is not a GitHub source (provider=${row.provider}); ` +
-        'name/slug sync only applies to GitHub App sources.',
-    );
+  if (row.provider !== SourceProvider.enum.github) {
+    throw new NotGithubSourceError(row.routing_key, row.provider);
   }
 
   const withSecrets = await sourceStore.getSourceWithSecrets(row.routing_key);
   if (!withSecrets) {
-    throw new Error(
-      `Source ${row.routing_key} has no stored credentials to authenticate with GitHub.`,
-    );
+    throw new Error('the source has no stored credentials to authenticate with GitHub');
   }
   // The App's own server answers for it: a GitHub Enterprise Server App is read there.
   const creds = githubAppConfigOf({ ...withSecrets, routing_key: row.routing_key });
-  const identity = await fetchIdentity(creds);
+  const client = await github.createClient(creds).catch((err: unknown) => {
+    throw new Error(
+      `signing the GitHub App JWT with the stored private key failed: ${toErrorMessage(err)}`,
+      { cause: err },
+    );
+  });
+  let identity: GithubAppIdentity;
+  try {
+    identity = await github.fetchIdentity(client);
+  } catch (err) {
+    throw new GithubAppRequestError(
+      `reading the GitHub App (GET /app) failed: ${toErrorMessage(err)}`,
+      { cause: err },
+    );
+  }
 
   const changed = identity.name !== row.name || identity.slug !== row.slug;
   if (changed) {
@@ -118,11 +167,11 @@ export async function refreshResolvedGithubSource(
   // A gap never blocks the name and slug sync above; it is reported beside it.
   let installations: GithubAppInstallationGrant[];
   try {
-    installations = await fetchInstallations(creds);
+    installations = await github.fetchInstallations(client);
   } catch (err) {
-    throw new Error(
-      `${row.routing_key}: name and slug synced, but listing the GitHub App installations failed: ` +
-        toErrorMessage(err),
+    throw new GithubAppRequestError(
+      'name and slug synced, but listing the GitHub App installations ' +
+        `(GET /app/installations) failed: ${toErrorMessage(err)}`,
       { cause: err },
     );
   }
@@ -142,42 +191,39 @@ export async function refreshResolvedGithubSource(
 /**
  * Re-fetch one GitHub source's identity from GitHub and persist it when the
  * name or slug drifted, and report requirement gaps. Resolves the row by routing
- * key (one sources read) then delegates. Shared by `kici-admin source refresh`. Throws for a missing or
- * non-GitHub routing key.
+ * key (one sources read) then delegates. Shared by `kici-admin source refresh`. Throws
+ * {@link SourceNotFoundError} for a missing routing key, and what
+ * {@link refreshResolvedGithubSource} throws otherwise.
  */
 export async function refreshGithubSourceIdentity(
   sourceStore: RefreshableSourceStore,
   routingKey: string,
-  fetchIdentity: FetchGithubAppIdentity,
-  fetchInstallations: FetchGithubAppInstallations,
+  github: GithubAppApi,
 ): Promise<RefreshResult> {
   const all = await sourceStore.listSources();
   const row = all.find((s) => s.routing_key === routingKey);
   if (!row) {
-    throw new Error(`Source not found: ${routingKey}`);
+    throw new SourceNotFoundError(routingKey);
   }
-  return refreshResolvedGithubSource(sourceStore, row, fetchIdentity, fetchInstallations);
+  return refreshResolvedGithubSource(sourceStore, row, github);
 }
 
 export interface GithubAppNameRefresherDeps {
   sourceStore: RefreshableSourceStore;
-  fetchIdentity: FetchGithubAppIdentity;
-  fetchInstallations: FetchGithubAppInstallations;
+  github: GithubAppApi;
   /** Refresh cadence in ms. Default cluster value: 24h (`config.githubAppNameRefreshIntervalMs`). */
   scanIntervalMs: number;
 }
 
 export class GithubAppNameRefresher {
   private readonly sourceStore: RefreshableSourceStore;
-  private readonly fetchIdentity: FetchGithubAppIdentity;
-  private readonly fetchInstallations: FetchGithubAppInstallations;
+  private readonly github: GithubAppApi;
   private readonly scanIntervalMs: number;
   private interval: ReturnType<typeof setInterval> | null = null;
 
   constructor(deps: GithubAppNameRefresherDeps) {
     this.sourceStore = deps.sourceStore;
-    this.fetchIdentity = deps.fetchIdentity;
-    this.fetchInstallations = deps.fetchInstallations;
+    this.github = deps.github;
     this.scanIntervalMs = deps.scanIntervalMs;
   }
 
@@ -205,12 +251,7 @@ export class GithubAppNameRefresher {
     let updated = 0;
     for (const source of githubSources) {
       try {
-        const result = await refreshResolvedGithubSource(
-          this.sourceStore,
-          source,
-          this.fetchIdentity,
-          this.fetchInstallations,
-        );
+        const result = await refreshResolvedGithubSource(this.sourceStore, source, this.github);
         if (result.changed) {
           updated += 1;
           logger.info('Refreshed GitHub source identity', {

@@ -155,12 +155,12 @@ The hosted KiCI Platform serves the API at `https://api.kici.dev/api/v1/`. The d
 
 Every request to `/api/v1/*` carries an `Authorization: Bearer <token>` header. The Platform routes on the prefix:
 
-| Prefix      | Token type            | Created via                             | Scope            |
-| ----------- | --------------------- | --------------------------------------- | ---------------- |
-| `kici_pat_` | Personal access token | `kici login` or dashboard               | User (cross-org) |
-| `kici_sk_`  | User API key          | Dashboard → Settings → API keys         | Org              |
-| `kici_sa_`  | Service account key   | Dashboard → Settings → Service accounts | Org              |
-| (other)     | OIDC JWT              | OIDC login (browser SPA)                | User (cross-org) |
+| Prefix      | Token type            | Created via                                      | Scope            |
+| ----------- | --------------------- | ------------------------------------------------ | ---------------- |
+| `kici_pat_` | Personal access token | `kici login` or dashboard                        | User (cross-org) |
+| `kici_sk_`  | User API key          | Dashboard → Settings → API keys                  | Org              |
+| `kici_sa_`  | Service account key   | `POST /api/v1/orgs/:customerId/service-accounts` | Org              |
+| (other)     | OIDC JWT              | OIDC login (browser SPA)                         | User (cross-org) |
 
 The Platform validates an OIDC JWT against the keys its issuer publishes (JWKS), and refuses any other token with 401. All `kici_*` tokens are validated by SHA-256 hash lookup against the Platform DB. See [RBAC: authentication methods](../architecture/security/rbac.md#authentication) for the full model.
 

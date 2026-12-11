@@ -23,6 +23,15 @@ const topology: FleetTopology = {
       parentId: 'coord-a',
     },
     { kind: 'agent', id: 'wa1', labels: { env: 'prod' }, parentId: 'worker-1' },
+    {
+      kind: 'orchestrator',
+      id: 'coord-b',
+      role: 'coordinator',
+      hostname: 'host-b',
+      labels: {},
+      parentId: 'coord-a',
+    },
+    { kind: 'agent', id: 'b1', labels: { env: 'dev' }, parentId: 'coord-b' },
   ],
 };
 
@@ -31,36 +40,61 @@ describe('resolveSelection', () => {
     const map = resolveSelection(topology, []);
     expect(map.get('coord-a')).toEqual({ all: true, agentIds: [], workerInstanceIds: [] });
     expect(map.get('worker-1')).toEqual({ all: true, agentIds: [], workerInstanceIds: [] });
+    expect(map.get('coord-b')).toEqual({ all: true, agentIds: [], workerInstanceIds: [] });
   });
 
-  it('exact agentId selects only that agent on its parent branch and prunes others', () => {
+  it('an agent on a worker selects that agent and links the worker to its parent', () => {
     const map = resolveSelection(topology, ['wa1']);
-    // worker-1 carries wa1; coord-a and its agents are pruned (no match).
     expect(map.get('worker-1')).toEqual({ all: false, agentIds: ['wa1'], workerInstanceIds: [] });
-    expect(map.has('coord-a')).toBe(false);
-  });
-
-  it('label selector matches agents across branches', () => {
-    const map = resolveSelection(topology, ['label:env=prod']);
-    expect(map.get('coord-a')).toEqual({ all: false, agentIds: ['a1'], workerInstanceIds: [] });
-    expect(map.get('worker-1')).toEqual({ all: false, agentIds: ['wa1'], workerInstanceIds: [] });
-  });
-
-  it('hostname glob on an orchestrator selects it wholesale', () => {
-    const map = resolveSelection(topology, ['host-a']);
-    expect(map.get('coord-a')).toEqual({ all: true, agentIds: [], workerInstanceIds: [] });
-    expect(map.has('worker-1')).toBe(false);
-  });
-
-  it('selecting a worker instanceId records it on its parent coordinator', () => {
-    const map = resolveSelection(topology, ['worker-1']);
-    // worker-1 matches itself wholesale...
-    expect(map.get('worker-1')).toEqual({ all: true, agentIds: [], workerInstanceIds: [] });
-    // ...and coord-a lists worker-1 in workerInstanceIds so the root traverses it.
+    // coord-a carries no agent of its own, but lists worker-1 so the root reaches it.
     expect(map.get('coord-a')).toEqual({
       all: false,
       agentIds: [],
       workerInstanceIds: ['worker-1'],
     });
+    expect(map.has('coord-b')).toBe(false);
+  });
+
+  it('an agent on the root leaves every peer and worker out', () => {
+    const map = resolveSelection(topology, ['a1']);
+    expect([...map.keys()]).toEqual(['coord-a']);
+    expect(map.get('coord-a')).toEqual({ all: false, agentIds: ['a1'], workerInstanceIds: [] });
+  });
+
+  it('label selector matches agents across branches', () => {
+    const map = resolveSelection(topology, ['label:env=prod']);
+    expect(map.get('coord-a')).toEqual({
+      all: false,
+      agentIds: ['a1'],
+      workerInstanceIds: ['worker-1'],
+    });
+    expect(map.get('worker-1')).toEqual({ all: false, agentIds: ['wa1'], workerInstanceIds: [] });
+    expect(map.has('coord-b')).toBe(false);
+  });
+
+  it('hostname glob on an orchestrator selects it and its workers wholesale', () => {
+    const map = resolveSelection(topology, ['host-a']);
+    expect(map.get('coord-a')).toEqual({ all: true, agentIds: [], workerInstanceIds: [] });
+    expect(map.get('worker-1')).toEqual({ all: true, agentIds: [], workerInstanceIds: [] });
+    expect(map.has('coord-b')).toBe(false);
+  });
+
+  it('selecting a mesh peer selects only that peer', () => {
+    const map = resolveSelection(topology, ['coord-b']);
+    expect([...map.keys()]).toEqual(['coord-b']);
+  });
+
+  it('selecting a worker instanceId records it on its parent coordinator', () => {
+    const map = resolveSelection(topology, ['worker-1']);
+    expect(map.get('worker-1')).toEqual({ all: true, agentIds: [], workerInstanceIds: [] });
+    expect(map.get('coord-a')).toEqual({
+      all: false,
+      agentIds: [],
+      workerInstanceIds: ['worker-1'],
+    });
+  });
+
+  it('a selector that matches nothing yields an empty map', () => {
+    expect(resolveSelection(topology, ['no-such-node']).size).toBe(0);
   });
 });

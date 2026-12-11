@@ -45,6 +45,23 @@ describe('UniversalGitWebhookNormalizer — forgejo preset', () => {
     expect(normalizer.extractDeliveryId({ 'x-gitea-delivery': 'd-1' })).toBe('d-1');
   });
 
+  // fails-when: the id comes from X-Gitlab-Event-UUID — a webhook that an
+  // earlier webhook triggered then shares the earlier delivery's id.
+  it("extractDeliveryId reads GitLab's Idempotency-Key, not its event UUID", () => {
+    expect(
+      normalizer.extractDeliveryId({
+        'x-gitlab-event': 'Push Hook',
+        'x-gitlab-event-uuid': 'shared-uuid',
+        'idempotency-key': 'gl-delivery-1',
+      }),
+    ).toBe('gl-delivery-1');
+    // breaks-if-wrong: an Idempotency-Key on a request that names no GitLab
+    // event is not a forge delivery id.
+    expect(
+      normalizer.extractDeliveryId({ 'idempotency-key': 'other', 'x-request-id': 'req-1' }),
+    ).toBe('req-1');
+  });
+
   it('extractEventType reads x-gitea-event / x-gogs-event', () => {
     expect(normalizer.extractEventType({ 'x-gitea-event': 'push' })).toBe('push');
     expect(normalizer.extractEventType({ 'x-gogs-event': 'push' })).toBe('push');

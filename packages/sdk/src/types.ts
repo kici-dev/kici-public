@@ -80,8 +80,8 @@ type StepOutputEntry<TStep> =
  * keyed by step name — reproducing the runtime shape `jobRef.result.<step>.<field>`
  * for a multi-step job. When no step contributes a name (all id-less or void),
  * falls back to the loose `Record<string, unknown>` so untyped code keeps
- * compiling. The `run:` shorthand does NOT go through this helper: it infers a
- * flat shape from the run function's return type at the `job()` overload.
+ * compiling. The `run:` shorthand goes through {@link RunShorthandOutputs}
+ * instead.
  */
 export type InferJobOutputsFromSteps<TSteps extends readonly unknown[]> =
   UnionToIntersection<{ [I in keyof TSteps]: StepOutputEntry<TSteps[I]> }[number]> extends infer M
@@ -89,6 +89,26 @@ export type InferJobOutputsFromSteps<TSteps extends readonly unknown[]> =
       ? Record<string, unknown>
       : { readonly [K in keyof M]: M[K] }
     : never;
+
+/**
+ * The output map of a `run:` shorthand job. The runtime names the job's only
+ * step `step-1` and keys its outputs under that name, as for any other step:
+ * `jobRef.result['step-1'].<field>`. A void run contributes no outputs, and an
+ * `any` run stays fully loose.
+ *
+ * Deprecated: the flat read `jobRef.result.<field>`. The type keeps the run
+ * function's return type beside the `step-1` key so that existing code
+ * compiles, but the value of a flat read is always `undefined` at runtime.
+ * Read `jobRef.result['step-1'].<field>` instead. The next major version
+ * removes the flat read from this type. A `@deprecated` tag cannot mark it:
+ * TypeScript does not attach a tag to the members of a mapped or intersected
+ * type, and a tag on this alias would mark the step-keyed read too.
+ */
+export type RunShorthandOutputs<TResult> = 0 extends 1 & TResult
+  ? any
+  : [TResult] extends [void]
+    ? void
+    : { readonly 'step-1': TResult } & TResult;
 
 /**
  * One `needs` tuple element's contribution to the typed `ctx.needs` map. A job
@@ -151,7 +171,7 @@ export type NeedsFromTuple<TNeeds extends readonly unknown[]> =
 /**
  * The step/run context with its `needs` narrowed to the typed map derived from
  * the enclosing job's `needs` tuple. Used as the contextual type of the `run:`
- * shorthand so `ctx.needs.<job>.result.<field>` is checked. `needs` is required
+ * shorthand so `ctx.needs.<job>.result.<step>.<field>` is checked. `needs` is required
  * here (a job with declared needs always has them at runtime).
  */
 export type StepContextWithNeeds<TNeeds extends readonly unknown[]> = Omit<StepContext, 'needs'> & {
@@ -351,8 +371,8 @@ export interface DynamicJobContext {
     event?: EventPayload;
     /**
      * Frozen outputs of declared upstream needs (result-aware generators only).
-     * Single-job needs expose `ctx.needs.<job>.result.<field>`; group needs
-     * expose an ordered array of `{ name, result }`.
+     * Single-job needs expose `ctx.needs.<job>.result.<step>.<field>`; group
+     * needs expose an ordered array of `{ name, result }`.
      */
     needs?: import('./needs-context.js').NeedsContext;
   };
@@ -775,8 +795,8 @@ export interface CheckoutOptions {
  * `TOutputs` is the job's inferred output shape, threaded onto `result` so
  * cross-job reads (`jobRef.result.<step>.<field>`) are type-checked. It is
  * inferred by {@link InferJobOutputsFromSteps} for a `steps:` job (nested by
- * step name) or from the run function's return type for a `run:` shorthand job
- * (flat), with an explicit override available (`job<T>(...)`). Defaults to the
+ * step name) or by {@link RunShorthandOutputs} for a `run:` shorthand job
+ * (under `step-1`), with an explicit override available (`job<T>(...)`). Defaults to the
  * loose `Record<string, unknown>` so a bare `Job` and untyped code keep
  * compiling.
  *
@@ -913,8 +933,8 @@ export interface Job<TOutputs = Record<string, unknown>, TName extends string = 
   readonly approval?: ApprovalConfig;
   /**
    * Type-safe proxy for accessing this job's outputs.
-   * For multi-step jobs: jobRef.result.stepName.field
-   * For single-step (run shorthand) jobs: jobRef.result.field
+   * Keyed by step name: jobRef.result.stepName.field. A run shorthand job's
+   * only step is `step-1`: jobRef.result['step-1'].field.
    * At runtime, resolves against the shared job outputs map populated by the
    * workflow runner.
    *

@@ -11,13 +11,17 @@
  * The row is written with `onlyIfAbsent`, so it never overwrites an outcome the
  * pipeline already reached for the same delivery — a re-shed of an
  * already-processed delivery must not downgrade its row back to `shed`. A
- * later successful replay upgrades the SAME row to its real outcome through
- * the normal upsert, keeping the payload this write stored.
+ * later successful replay upgrades the SAME row to its real outcome and its
+ * resolved event through the normal upsert, keeping the payload this write
+ * stored. A replay that the generic source's gate stops upgrades it through
+ * {@link recordShedReplayStopped}.
  */
 import { createLogger, toErrorMessage } from '@kici-dev/shared';
 import { EventLogSource, EventLogStatus, type ProviderType } from '@kici-dev/engine';
-import type { EventLogWriter } from './event-log.js';
+import { payloadFromObject, type EventLogWriter } from './event-log.js';
 import type { RelayStartMeta } from './relay-buffer.js';
+import type { WebhookInfo } from './handler.js';
+import { GenericGateVerdict } from './generic-delivery-gate.js';
 
 const logger = createLogger({ prefix: 'shed-breadcrumb' });
 
@@ -85,5 +89,38 @@ export async function recordShedBreadcrumb(
       error: toErrorMessage(err),
     });
     return false;
+  }
+}
+
+/**
+ * Replace the `shed` row of a replayed delivery that the generic source's gate
+ * stopped. A duplicate records `duplicate`. A filtered delivery records
+ * `received` with the filter's reason, as the pipeline records a delivery it
+ * drops before trigger matching. Best-effort and never throws: the gate's
+ * verdict stands whether or not the row changes.
+ */
+export async function recordShedReplayStopped(
+  deps: ShedBreadcrumbDeps,
+  info: WebhookInfo,
+  verdict: GenericGateVerdict,
+  reason: string | null,
+): Promise<void> {
+  if (!deps.eventLog) return;
+  try {
+    await deps.eventLog.record(info, payloadFromObject(info.payload), {
+      orgId: await deps.resolveOrgId(info.routingKey),
+      source: EventLogSource.enum.relay,
+      status:
+        verdict === GenericGateVerdict.enum.duplicate
+          ? EventLogStatus.enum.duplicate
+          : EventLogStatus.enum.received,
+      errorMessage: reason,
+    });
+  } catch (err) {
+    logger.warn('Failed to record the gate verdict of a replayed relay delivery', {
+      deliveryId: info.deliveryId,
+      routingKey: info.routingKey,
+      error: toErrorMessage(err),
+    });
   }
 }

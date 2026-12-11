@@ -6,12 +6,18 @@ import { SlidingWindowRateLimiter } from '../helpers/rate-limiter.js';
 import type { WebhookInfo } from '../webhook/handler.js';
 import type { GenericSourceManager } from '../webhook/generic-sources.js';
 import {
+  parseVerificationConfig,
   verifyGenericWebhook,
   type VerificationConfig,
 } from '../providers/generic/verification.js';
-import { GenericWebhookNormalizer, getNestedValue } from '../providers/generic/normalizer.js';
+import { GenericWebhookNormalizer } from '../providers/generic/normalizer.js';
 import { webhooksReceivedTotal, dedupHitsTotal } from '../metrics/prometheus.js';
 import { WebhookIngestOutcome } from '../pipeline/process-webhook.js';
+import {
+  genericFilteredReason,
+  genericIdempotencyKey,
+  isGenericDuplicate,
+} from '../webhook/generic-delivery-gate.js';
 
 const logger = createLogger({ prefix: 'orch:webhooks' });
 
@@ -73,40 +79,32 @@ export function createGenericWebhookRoutes(deps: GenericWebhookRoutesDeps): Hono
         });
 
         // 6. Verify signature
-        const verificationConfig = parseVerificationConfig(
-          source.verification_method,
-          source.verification_config,
-        );
-        if (!verificationConfig && source.verification_method !== 'none') {
+        let verificationConfig: VerificationConfig;
+        try {
+          verificationConfig = parseVerificationConfig(
+            source.verification_method,
+            source.verification_config,
+          );
+        } catch (err) {
           logger.error('Source has invalid verification config', {
             sourceId: source.id,
             method: source.verification_method,
+            error: toErrorMessage(err),
           });
           return c.json({ rejected: true, reason: 'Source verification misconfigured' }, 500);
         }
-        if (verificationConfig) {
-          const clientIp =
-            headers['x-forwarded-for']?.split(',')[0]?.trim() ?? headers['x-real-ip'] ?? undefined;
-          const valid = verifyGenericWebhook(body, headers, verificationConfig, clientIp);
-          if (!valid) {
-            webhooksReceivedTotal.add(1, { source: 'generic', event: 'unknown' });
-            return c.json({ rejected: true, reason: 'Invalid signature' }, 401);
-          }
+        const clientIp =
+          headers['x-forwarded-for']?.split(',')[0]?.trim() ?? headers['x-real-ip'] ?? undefined;
+        if (!verifyGenericWebhook(body, headers, verificationConfig, clientIp)) {
+          webhooksReceivedTotal.add(1, { source: 'generic', event: 'unknown' });
+          return c.json({ rejected: true, reason: 'Invalid signature' }, 401);
         }
 
-        // 7. Extract idempotency key and check dedup
-        const idempotencyKey = extractIdempotencyKey(
-          headers,
-          body,
-          source.idempotency_key_header,
-          source.idempotency_key_path,
-        );
-        if (idempotencyKey) {
-          const isDuplicate = await deps.sourceManager.checkIdempotency(source.id, idempotencyKey);
-          if (isDuplicate) {
-            dedupHitsTotal.add(1);
-            return c.json({ accepted: true, duplicate: true }, 200);
-          }
+        // 7. The source's idempotency window, before the body is parsed: a
+        // redelivery answers 200 duplicate whatever its body holds.
+        const idempotencyKey = genericIdempotencyKey(source, headers, body);
+        if (await isGenericDuplicate(deps.sourceManager, source.id, idempotencyKey)) {
+          return c.json({ accepted: true, duplicate: true }, 200);
         }
 
         // 8. Provider-type branching.
@@ -160,24 +158,14 @@ export function createGenericWebhookRoutes(deps: GenericWebhookRoutesDeps): Hono
             return c.json({ rejected: true, reason: 'Normalization failed' }, 400);
           }
 
-          // 9. Allowed-events filter, generic only: a filter for local sources
-          //    would belong in the pipeline, not this hot path.
-          const allowedEvents = parseJsonArray(source.allowed_events);
-          if (allowedEvents && allowedEvents.length > 0) {
-            if (!allowedEvents.includes(normalized.event)) {
-              return c.json(
-                {
-                  accepted: true,
-                  status: 'filtered',
-                  reason: `Event '${normalized.event}' not in allowed list`,
-                },
-                200,
-              );
-            }
+          // 9. Allowed-events filter, generic only.
+          const filteredReason = genericFilteredReason(source, normalized.event);
+          if (filteredReason) {
+            return c.json({ accepted: true, status: 'filtered', reason: filteredReason }, 200);
           }
 
-          // 10. Build WebhookInfo. Scoping deliveryId by routing key stops two
-          // sources sharing an idempotency key from colliding in the global dedup_cache.
+          // Scoping deliveryId by routing key stops two sources sharing an
+          // idempotency key from colliding in the global dedup_cache.
           const rawDeliveryId =
             idempotencyKey ?? normalizer.extractDeliveryId(headers) ?? randomUUID();
           const deliveryId = `${source.routing_key}:${rawDeliveryId}`;
@@ -193,7 +181,7 @@ export function createGenericWebhookRoutes(deps: GenericWebhookRoutesDeps): Hono
           resolvedEvent = normalized.event;
         }
 
-        // 11. Hand to ingest. Resolves once the delivery is DURABLY QUEUED, not
+        // 10. Hand to ingest. Resolves once the delivery is DURABLY QUEUED, not
         // matched and dispatched: a provider's delivery attempt times out in
         // seconds while one build phase may take minutes, so waiting for the
         // pipeline would turn a slow build into a failed delivery.
@@ -218,12 +206,12 @@ export function createGenericWebhookRoutes(deps: GenericWebhookRoutesDeps): Hono
           );
         }
 
-        // 12. Mark idempotency for the source's dedup window (processed deliveries only).
+        // 11. Mark idempotency for the source's dedup window (processed deliveries only).
         if (idempotencyKey && outcome !== WebhookIngestOutcome.enum.duplicate) {
           await deps.sourceManager.markIdempotency(source.id, idempotencyKey);
         }
 
-        // 13. Track metrics + respond.
+        // 12. Track metrics + respond.
         webhooksReceivedTotal.add(1, { source: 'generic', event: resolvedEvent });
 
         logger.info('Generic webhook accepted', {
@@ -259,101 +247,4 @@ export function createGenericWebhookRoutes(deps: GenericWebhookRoutesDeps): Hono
   );
 
   return app;
-}
-
-/** `api_key` maps to bearer_token; an invalid config returns null. */
-function parseVerificationConfig(
-  method: string,
-  configJson: string | Record<string, unknown>,
-): VerificationConfig | null {
-  let config: Record<string, unknown>;
-  try {
-    config = typeof configJson === 'string' ? JSON.parse(configJson) : configJson;
-  } catch {
-    return null;
-  }
-
-  switch (method) {
-    case 'hmac_sha256': {
-      if (!config.secret || typeof config.secret !== 'string') {
-        return null;
-      }
-      return {
-        method: 'hmac_sha256',
-        secret: config.secret,
-        headerName: typeof config.headerName === 'string' ? config.headerName : undefined,
-      };
-    }
-    case 'bearer_token': {
-      if (!config.token || typeof config.token !== 'string') {
-        return null;
-      }
-      return {
-        method: 'bearer_token',
-        token: config.token,
-        headerName: typeof config.headerName === 'string' ? config.headerName : undefined,
-      };
-    }
-    case 'ip_allowlist': {
-      if (!Array.isArray(config.allowlist)) {
-        return null;
-      }
-      return {
-        method: 'ip_allowlist',
-        allowlist: config.allowlist as string[],
-      };
-    }
-    case 'api_key': {
-      if (!config.key || typeof config.key !== 'string') {
-        return null;
-      }
-      return {
-        method: 'bearer_token',
-        token: config.key,
-        headerName: typeof config.header === 'string' ? config.header : undefined,
-      };
-    }
-    case 'none':
-      return { method: 'none' };
-    default:
-      return null;
-  }
-}
-
-/** Configured header, then configured body path, then fallback headers. */
-function extractIdempotencyKey(
-  headers: Record<string, string>,
-  rawBody: string,
-  headerName?: string | null,
-  bodyPath?: string | null,
-): string | null {
-  if (headerName) {
-    const value = headers[headerName.toLowerCase()];
-    if (value) return value;
-  }
-
-  // Simple dot notation.
-  if (bodyPath) {
-    try {
-      const parsed = JSON.parse(rawBody);
-      const value = getNestedValue(parsed, bodyPath);
-      if (typeof value === 'string') return value;
-    } catch {
-      // Not JSON, skip
-    }
-  }
-
-  return headers['x-idempotency-key'] ?? headers['x-delivery-id'] ?? null;
-}
-
-function parseJsonArray(value: string | string[] | null): string[] | null {
-  if (value === null) return null;
-  if (Array.isArray(value)) return value;
-  try {
-    const parsed = JSON.parse(value);
-    if (Array.isArray(parsed)) return parsed;
-  } catch {
-    // Not valid JSON
-  }
-  return null;
 }

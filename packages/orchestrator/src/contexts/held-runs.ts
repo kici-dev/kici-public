@@ -591,20 +591,6 @@ export class HeldRunStore {
   }
 
   /**
-   * List pending holds past their `expires_at`. Called by the stale detector
-   * BEFORE `expireOverdue()` so it can route each overdue hold by scope (step
-   * holds notify the waiting agent; job/workflow holds fail the run).
-   */
-  async listOverdue(): Promise<HeldRun[]> {
-    return this.db
-      .selectFrom('held_runs')
-      .selectAll()
-      .where('status', '=', HeldRunStatus.Pending)
-      .where('expires_at', '<', sql<Date>`now()`)
-      .execute();
-  }
-
-  /**
    * Release overdue timer holds at ANY scope. A wait action pauses its element
    * as a held run; on timer expiry it must RESUME (not fail like a reviewer-hold
    * expiry). Flips each overdue pending timer row to `released` and returns a
@@ -613,7 +599,7 @@ export class HeldRunStore {
    * rebuild and a job-scoped one to the job re-dispatch path.
    *
    * Runs BEFORE `expireOverdue()` so these rows leave the pending pool before
-   * the expire-and-fail sweep sees them. That ordering is load-bearing, not
+   * the expire-and-fail sweep claims them. That ordering is load-bearing, not
    * incidental: `expireOverdue` is not scope-filtered, so a released-but-not-yet-
    * resumed row would otherwise be expired out from under its resume.
    *
@@ -692,13 +678,13 @@ export class HeldRunStore {
   }
 
   /**
-   * Expire overdue pending runs. Called by the stale detector.
-   * Sets status to 'expired' and resolved_at to now() for all
-   * pending runs past their expires_at.
-   * Returns the number of expired runs.
+   * Flip every pending hold past its `expires_at` to `expired`, and return the
+   * rows this call flipped. The flip is the claim: a hold a reviewer approved or
+   * rejected meanwhile is no longer pending, so the stale detector acts only on
+   * the holds it returns.
    */
-  async expireOverdue(): Promise<number> {
-    const result = await this.db
+  async expireOverdue(): Promise<HeldRun[]> {
+    return this.db
       .updateTable('held_runs')
       .set({
         status: HeldRunStatus.Expired,
@@ -706,11 +692,8 @@ export class HeldRunStore {
       })
       .where('status', '=', HeldRunStatus.Pending)
       .where('expires_at', '<', sql<Date>`now()`)
+      .returningAll()
       .execute();
-
-    // execute() returns an array for update; we use the first result's numUpdatedRows
-    const updateResult = Array.isArray(result) ? result[0] : result;
-    return Number(updateResult?.numUpdatedRows ?? 0n);
   }
 }
 

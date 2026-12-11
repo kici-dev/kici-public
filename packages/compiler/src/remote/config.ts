@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -135,15 +136,36 @@ export async function loadGlobalConfig(): Promise<GlobalConfig> {
   }
 }
 
-/** Mode 0o600, since the file holds tokens. */
+/** The file a save replaces: the target of a symlinked config, so the link survives. */
+async function resolveConfigTarget(configPath: string): Promise<string> {
+  try {
+    return await fs.realpath(configPath);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return configPath;
+    throw err;
+  }
+}
+
+// Mode 0o600, since the file holds tokens. A new 0o600 file replaces the config, so neither
+// the old mode nor a descriptor opened before the save exposes them.
 export async function saveGlobalConfig(config: GlobalConfig): Promise<void> {
   const configDir = getConfigDir();
   await fs.mkdir(configDir, { recursive: true });
 
-  const configPath = getConfigPath();
+  const target = await resolveConfigTarget(getConfigPath());
   const content = JSON.stringify(config, null, 2) + '\n';
+  const tmpPath = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+  );
 
-  await fs.writeFile(configPath, content, { mode: 0o600 });
+  try {
+    await fs.writeFile(tmpPath, content, { mode: 0o600, flag: 'wx' });
+    await fs.rename(tmpPath, target);
+  } catch (err) {
+    await fs.rm(tmpPath, { force: true });
+    throw err;
+  }
 }
 
 /** Merge, save and return the result; an undefined value in `partial` keeps the existing one. */

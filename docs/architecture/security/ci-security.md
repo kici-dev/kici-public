@@ -141,7 +141,7 @@ A `fork_pr` hold is workflow-scoped and stores a resume context. Approving it re
 
 A job can be gated by a reviewer approval and by a security trust hold at the same time. Each writes its own `held_runs` row, and **both must be released** before the job runs. That is the point of the split: releasing a reviewer hold takes `contexts:write` plus clause eligibility, while releasing the trust hold takes `ci_trust:write`, and a job held for both reasons must satisfy both requirements.
 
-The two rows carry independent expiries, and whichever comes first ends the hold and fails the run. The reviewer row uses the gate's own `timeout` if the workflow set one, otherwise the org's `approval_expiry_seconds` (default 24 hours). The `context_trust` row uses the context's `hold_expiry_seconds` (default one hour), so it is usually the shorter of the two.
+The two rows carry independent expiries, and whichever comes first ends the hold and fails the job. The reviewer row uses the gate's own `timeout` if the workflow set one, otherwise the org's `approval_expiry_seconds` (default 24 hours). The `context_trust` row uses the context's `hold_expiry_seconds` (default one hour), so it is usually the shorter of the two.
 
 The commit carries one `KiCI Security` check run, shared by every hold on that commit. It stays pending until every hold that owns it has ended, so releasing one hold never turns the check green while another still gates the job. The check's description names the reviewer clauses. It adds a line naming the trust hold, the permission that clears it, and the `/kici approve` command. So an approver is never left with a satisfied requirement and no statement of what remains.
 
@@ -156,7 +156,7 @@ An approve posts the terminal provider status before it resumes the run, so the 
 
 ### Approval expiry
 
-A security hold expires on a deadline set when it is created. A `fork_pr` hold covers a whole pull request and is not attached to any context, so it uses the approval expiry stored on the organization's trust policy (default 72 hours). A `context_trust` hold is raised by a context, so it uses that context's own hold expiry (`hold_expiry_seconds`, default one hour). An expired hold is marked `expired`, its run fails with an expiry reason, and its checks are completed with a timeout explanation.
+A security hold expires on a deadline set when it is created. A `fork_pr` hold covers a whole pull request and is not attached to any context, so it uses the approval expiry stored on the organization's trust policy (default 72 hours). A `context_trust` hold is raised by a context, so it uses that context's own hold expiry (`hold_expiry_seconds`, default one hour). An expired hold is marked `expired`, and its checks are completed with a timeout explanation. An expired `fork_pr` hold fails its run. An expired `context_trust` hold fails its job with an expiry reason, and the run fails when its other jobs end.
 
 ## Check runs
 
@@ -172,6 +172,8 @@ Security holds use the fixed check name `KiCI Security` so the run is updated in
 ### A run that never dispatches still completes its checks
 
 Setting up a dispatch creates the queued `kici/<workflow>` check and one check per job, before the run is known to be viable. Every path that ends the run before a job starts — an init failure, a secret-resolution failure, a rejected hold, an expired hold, and an infrastructure error that aborts the dispatch part-way — completes those checks rather than leaving them queued. A queued check blocks branch protection forever and says nothing; a completed one names the failure and can be re-run by pushing a new commit.
+
+A rejected or expired job-scoped hold ends only its job, through the same job-status path as any failed job. That job's check completes at once. The `kici/<workflow>` check completes when the run finalizes, after its other jobs end.
 
 The condition is the checks being on the commit, not the particular way the dispatch ended. An aborted dispatch that had already reached a resumable hold is an exception in appearance only: answering that hold re-enters the dispatch, which posts the queued checks again, so the retry's pending state lands after the failure conclusion.
 

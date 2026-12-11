@@ -53,12 +53,13 @@ Orchestrator
   v
 Agent
   |
-  1. SIGTERM to running step process
-  2. Wait grace period (default: 30s, requested per-job, capped by the sandbox)
-  3. SIGKILL if step hasn't exited
-  4. Run the four cancel hooks inside-out, each if defined:
+  1. Send abort to the runner (plus SIGTERM, except under bwrap or on Windows)
+     and start the grace period (requested per-job, capped by the sandbox)
+  2. The runner stops the running step, then runs the four cancel hooks
+     inside-out, each if defined:
      step onCancel -> step cleanup -> job onCancel -> job cleanup
-  5. Report job.status = 'cancelled'
+  3. SIGKILL if the runner is still running when the grace period expires
+  4. Report job.status = 'cancelled'
   v
 Orchestrator
   |
@@ -82,7 +83,8 @@ Dashboard API -> Orchestrator
 Agent
   |
   1. SIGKILL to running step process (immediate)
-  2. Skip all hooks (onCancel, cleanup)
+  2. Skip all hooks (onCancel, cleanup), and skip the out-of-band
+     cleanup re-run of the between-jobs phase
   3. Report job.status = 'cancelled'
   v
 Done
@@ -229,18 +231,18 @@ One 30-second bound covers both halves of the handshake: evaluating the group-ke
 
 ## Grace period and hook timeouts
 
-The total time a cancel can take is bounded by:
+The grace period bounds the whole graceful cancel on the agent:
 
 ```
-total_cancel_time = gracePeriod + (one timeout per cancel-path hook that runs)
+total_cancel_time = effective grace period
 ```
 
-- **gracePeriod**: milliseconds between SIGTERM and SIGKILL. Requested per-job in the SDK (`gracePeriod: 60`), then capped by the sandbox: the effective value is `Math.min(jobGracePeriod, agentMax)`. Both that cap and the value used when a job requests nothing default to 30s on bare-metal and firecracker, and the container sandbox uses 10s — so a job asking for more than the cap silently gets the cap. The cap is a code constant, not an operator setting: no environment variable or config field moves it. The one site that lowers it is the out-of-band cleanup-only re-run, which caps at 5s so an aborted cleanup resolves near its caller's timeout instead of one full grace period later.
-- **hook timeout**: bounds **one** hook, not the cancel path as a whole. Authored as `timeout` on the hook object (`{ run, timeout }`) in milliseconds; 5 minutes when omitted.
+- **gracePeriod**: the time from the abort to SIGKILL. The step stop and every cancel-path hook run inside it. Requested per-job in the SDK in seconds (`gracePeriod: 20`). The orchestrator copies it from the lock into the dispatched `jobConfig.gracePeriod`, and the agent converts it to milliseconds. The sandbox then caps it: the effective value is `Math.min(jobGracePeriod, agentMax)` on bare-metal and firecracker, where both the cap and the value used when a job requests nothing are 30s. A job asking for more than the cap gets the cap. The container sandbox always uses 10s and ignores the job's value. The cap is a code constant, not an operator setting: no environment variable or config field moves it. The one site that lowers it is the out-of-band cleanup-only re-run, which caps at 5s so an aborted cleanup resolves near its caller's timeout instead of one full grace period later.
+- **hook timeout**: bounds **one** hook. Authored as `timeout` on the hook object (`{ run, timeout }`) in milliseconds; 5 minutes when omitted. On a cancel, a hook ends at its timeout or at the end of the grace period, whichever comes first.
 
-The second bullet is why the formula sums rather than adds a single term. The cancel path runs up to four hooks in sequence, inside-out: step `onCancel`, step `cleanup`, job `onCancel`, job `cleanup`. Each carries its own timeout, so the worst case is the grace period plus every hook that is actually declared. A force-abort runs none of them.
+The cancel path runs up to four hooks in sequence, inside-out: step `onCancel`, step `cleanup`, job `onCancel`, job `cleanup`. When the grace period expires first, the agent kills the runner, and the remaining hooks do not run in the job. The runner then never sent `completion-hooks-done`, so on a bare-metal agent the between-jobs phase re-runs the declared job `onFailure` and `cleanup` out-of-band, bounded by `KICI_AGENT_BETWEEN_JOBS_RESET_TIMEOUT_MS`. A force cancel runs no hook: neither in the job nor out-of-band. The between-jobs phase still reaps the job's processes, deletes its workdir and runs the operator reset.
 
-Both are enforced by the agent. The orchestrator monitors for stuck jobs via stale detection.
+The agent enforces both bounds. The orchestrator monitors for stuck jobs via stale detection.
 
 ## Cancelled dependent jobs
 
@@ -248,4 +250,4 @@ When a run is cancelled, pending/queued dependent jobs (jobs with `needs`) are m
 
 ---
 
-_Source: `packages/orchestrator/src/reporting/execution-tracker.ts`, `packages/engine/src/protocol/messages/orchestrator-agent.ts`_
+_Source: `packages/orchestrator/src/reporting/execution-tracker.ts`, `packages/engine/src/protocol/messages/orchestrator-agent.ts`, `packages/agent/src/execution/sandbox/fork-runner.ts`, `packages/agent/src/execution/between-jobs-controller.ts`_

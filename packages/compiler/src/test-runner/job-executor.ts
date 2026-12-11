@@ -363,13 +363,10 @@ export async function executeWorkflow(
         completed.set(jobName, result.value);
 
         if (result.value.status === 'success') {
-          const jobResult = result.value;
-          const stepsWithOutputs = jobResult.steps.filter((s) => s.outputs != null);
-
-          if (stepsWithOutputs.length === 1 && jobResult.steps.length === 1) {
-            // A single-step (run shorthand) job's outputs are not nested under a step name.
-            jobOutputsMap.set(jobName, stepsWithOutputs[0].outputs!);
-          } else if (stepsWithOutputs.length > 0) {
+          // Keyed by step name for every job, a `run:` shorthand job (`step-1`)
+          // included, as the agent reports them.
+          const stepsWithOutputs = result.value.steps.filter((s) => s.outputs != null);
+          if (stepsWithOutputs.length > 0) {
             const aggregated: Record<string, unknown> = {};
             for (const stepResult of stepsWithOutputs) {
               aggregated[stepResult.name] = stepResult.outputs;

@@ -74,7 +74,7 @@ export default workflow('smoke', {
 });
 ```
 
-`run` is mutually exclusive with `steps` (throws at compile time if both are set). Outputs are flat on `job.result` (no step-name nesting). See [Single-step job shorthand](../sdk/core.md#single-step-job-shorthand) in the SDK reference.
+`run` is mutually exclusive with `steps` (throws at compile time if both are set). The `run` function is the job's only step, `step-1`, so its outputs are on `job.result['step-1']`. The flat read `job.result.<field>` is deprecated and always `undefined`. See [Single-step job shorthand](../sdk/core.md#single-step-job-shorthand) in the SDK reference.
 
 ## PR-only workflow with branch filters
 
@@ -221,8 +221,15 @@ npx kici compile           # regenerate .kici/kici.lock.json
 npx kici run dispatch --local
 ```
 
-`kici run dispatch --local` compiles the workflow, matches triggers against a simulated `dispatch` event, and executes the matched jobs on this machine — which joins as an ephemeral agent through the warm local dev plane — with DAG-based scheduling. No webhook, no GitHub, no deployed orchestrator involved. See [`kici run <event> --local`](../cli/runs-and-approvals.md#kici-run-event---local) for options like `--env`, `--in-place`, and `--offline`.
+`kici run dispatch --local` compiles the workflow, matches triggers against a simulated `dispatch` event, and executes the matched jobs on this machine — which joins as an ephemeral agent through the warm local dev plane — with DAG-based scheduling. No webhook, no GitHub, no deployed orchestrator involved. See [`kici run <event> --local`](../cli/runs-and-approvals.md#kici-run-event---local) for options like `--in-place` and `--offline`.
 
 ### Unfiltered vs typed `dispatch()`
 
-Leave `dispatch()` unfiltered while you drive it from `kici run <event> --local`. The CLI simulates a dispatch event with no event type (i.e. `action` is undefined), so a trigger defined as `dispatch({ types: ['deploy', 'rollback'] })` will not match `kici run dispatch --local` — the typed form is intended for real `repository_dispatch` deliveries from the orchestrator.
+A bare `kici run dispatch --local` simulates a dispatch event with no event type (`action` is undefined). An unfiltered `dispatch()` matches it, and a trigger defined as `dispatch({ types: ['deploy', 'rollback'] })` does not.
+
+To drive a typed trigger, pass a dispatch payload file with `--payload <path>`. Its `action` field is the event type that the `types` filter matches, and its `client_payload` field reaches the workflow as `ctx.rawPayload.client_payload`:
+
+```bash
+echo '{ "action": "deploy", "client_payload": { "target": "staging" } }' > dispatch.json
+npx kici run dispatch --local --payload dispatch.json
+```

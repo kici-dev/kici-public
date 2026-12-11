@@ -3,10 +3,15 @@ import type { WebhookInfo } from './handler.js';
 import { WebhookIngestOutcome } from '../pipeline/process-webhook.js';
 import type { OverflowDelivery } from './ingest-overflow-types.js';
 import type { ReinjectFn } from './ingest-overflow-replayer.js';
+import type { GenericDeliveryGate } from './generic-delivery-gate.js';
 
 /** Verify outcome shape the reinject cares about (subset of VerifyOutcome). */
 export interface RelayVerifyResult {
   result: string;
+  /** Orchestrator-resolved event type; replaces the captured `event` when set. */
+  event?: string;
+  /** The generic source's gate inputs, handed on to `process`. */
+  genericGate?: GenericDeliveryGate;
 }
 
 /**
@@ -19,8 +24,11 @@ export interface RelayReinjectSeams {
   verify: (d: OverflowDelivery, body: Buffer) => Promise<RelayVerifyResult>;
   /** Resolve the provider string for a routing key (bundle → prefix fallback). */
   resolveProvider: (routingKey: string) => string;
-  /** Process a verified, normalized delivery through the relay ingest pipeline. */
-  process: (info: WebhookInfo) => Promise<WebhookIngestOutcome>;
+  /**
+   * Process a verified, normalized delivery through the relay ingest pipeline;
+   * `verified` is the outcome that accepted it.
+   */
+  process: (info: WebhookInfo, verified: RelayVerifyResult) => Promise<WebhookIngestOutcome>;
 }
 
 /**
@@ -62,11 +70,11 @@ export function buildRelayReinject(seams: RelayReinjectSeams): ReinjectFn {
     const info: WebhookInfo = {
       routingKey: d.routingKey,
       deliveryId: d.deliveryId,
-      event: d.event,
+      event: outcome.event ?? d.event,
       action: d.action,
       provider: provider as ProviderType,
       payload: parseRelayPayload(body, d.meta.headers),
     };
-    return await seams.process(info);
+    return await seams.process(info, outcome);
   };
 }

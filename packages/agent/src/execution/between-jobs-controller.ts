@@ -21,6 +21,11 @@ interface ControllerConfig {
 
 export interface AfterJobContext {
   completionHooksRan: boolean;
+  /**
+   * A force cancel ended the job. It runs no hook, so the out-of-band re-run
+   * is skipped; the reap, workdir delete and reset still release the host.
+   */
+  forceCancelled: boolean;
   jobFailed: boolean;
   backend: ExecutionMode;
   declaresCleanup: boolean;
@@ -60,7 +65,7 @@ export class BetweenJobsController {
   ) {}
 
   private async runRerunPhase(ctx: AfterJobContext): Promise<CleanupRerunStatus> {
-    if (ctx.completionHooksRan || !ctx.cleanupSpawn) return 'skipped';
+    if (ctx.completionHooksRan || ctx.forceCancelled || !ctx.cleanupSpawn) return 'skipped';
     const rerunFn = this.deps.rerun ?? runDeclaredCleanupOutOfBand;
     const r = await rerunFn({
       workDir: ctx.workDir,
@@ -105,7 +110,8 @@ export class BetweenJobsController {
     // delete) must NOT skip the operator reset — un-reset host state is the
     // residue this phase exists to prevent.
 
-    // 1. Out-of-band declared cleanup, only when the runner died before it ran.
+    // 1. Out-of-band declared cleanup, only when the runner died before it ran
+    //    and no force cancel ended the job.
     let rerun: CleanupRerunStatus = 'skipped';
     try {
       rerun = await this.runRerunPhase(ctx);

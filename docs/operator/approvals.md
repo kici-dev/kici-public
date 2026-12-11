@@ -52,14 +52,14 @@ kici-admin org-settings approval set-expiry <seconds> --org <id>
 kici-admin org-settings approval set-self-approval true|false --org <id>
 ```
 
-| Setting                   | Default | Effect                                                                                                      |
-| ------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `approval_expiry_seconds` | `86400` | Default time a held element waits before it expires (and the run fails). A per-gate `timeout` overrides it. |
-| `allow_self_approval`     | `true`  | Whether the person who triggered the run may approve their own gate.                                        |
+| Setting                   | Default | Effect                                                                                            |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `approval_expiry_seconds` | `86400` | Default time a held element waits before it expires and fails. A per-gate `timeout` overrides it. |
+| `allow_self_approval`     | `true`  | Whether the person who triggered the run may approve their own gate.                              |
 
 ### Expiry
 
-A held element waits up to its expiry. An **explicit** gate (an `approval` block in workflow code) uses the per-gate `timeout` if the workflow set one, otherwise `approval_expiry_seconds`. A **mandatory** gate attached to an environment's required-reviewer policy instead uses that environment's own `hold_expiry_seconds` (default one hour), so tighten the environment rather than the org setting when you want a shorter reviewer window on one environment. When the deadline passes without all clauses satisfied, the element is rejected and the run fails. The stale run detector sweeps overdue holds on each scan cycle; a step-level hold that expires also signals the waiting agent to fail the job. Set `approval_expiry_seconds` to a value that matches how long your reviewers realistically take — long enough to avoid spurious failures, short enough that a forgotten gate does not tie up resources indefinitely (see [agent occupancy](#agent-occupancy-during-step-level-holds)).
+A held element waits up to its expiry. An **explicit** gate (an `approval` block in workflow code) uses the per-gate `timeout` if the workflow set one, otherwise `approval_expiry_seconds`. A **mandatory** gate attached to an environment's required-reviewer policy instead uses that environment's own `hold_expiry_seconds` (default one hour). To get a shorter reviewer window on one environment, tighten the environment rather than the org setting. When the deadline passes without all clauses satisfied, the hold expires. An expired step or job hold fails its step or job, and the run fails when its other jobs end. An expired workflow hold fails the run. The stale run detector sweeps overdue holds on each scan cycle; a step-level hold that expires also signals the waiting agent to fail the job. Set `approval_expiry_seconds` to a value that matches how long your reviewers realistically take — long enough to avoid spurious failures, short enough that a forgotten gate does not tie up resources indefinitely (see [agent occupancy](#agent-occupancy-during-step-level-holds)).
 
 `approval_expiry_seconds` governs this queue only. The **security** approval queue is a separate queue with its own deadline: a hold raised by the org trust policy uses that policy's own approval expiry (default 72 hours), configured under **Settings > CI trust**. See [CI security](security/security.md#expiry).
 
@@ -87,7 +87,11 @@ A held element is released the same way regardless of whether it was held by an 
 - **`kici approve` / `kici reject`** — the developer CLI, acting as the authenticated user. See [`kici approve`](../user/approvals.md#approving-from-the-cli).
 - **`kici-admin held-run approve` / `reject`** — the operator CLI, on an **independent** orchestrator only. The two paths above relay through the KiCI Platform, which an independent orchestrator does not have, so this is the only surface there. It refuses with a 409 wherever a Platform is attached, because the Platform's own held-run trust gate is the authority on who may answer a hold. Add `--as <user-id>` to answer as a member of the [approval directory](security/security.md#answering-a-hold-on-an-independent-orchestrator), which is what satisfies a hold whose clauses name a user or a team.
 
-Every path runs through the same eligibility check and the same resume logic. On full satisfaction the held element is re-dispatched (for a job or workflow) or unblocked (for a step). Any single rejection fails the element and the run.
+Every path runs through the same eligibility check and the same resume logic. On full satisfaction the held element is re-dispatched (for a job or workflow) or unblocked (for a step). Any single rejection ends the held element, and the run ends as failed or cancelled:
+
+- A rejected **step** hold fails the step, its job and the run.
+- A rejected **job** hold fails the job, as an expiry does. The jobs that need it are skipped, the other jobs run on, and the run fails when its last job ends.
+- A rejected **workflow** hold cancels the run before any job starts.
 
 ### What a successful answer means
 
@@ -97,7 +101,7 @@ The consequence itself can take a few more seconds. Releasing a workflow-scoped 
 
 A consequence that fails is recorded, not lost. It appears as a `held_run.approve` or `held_run.reject` entry in the access log with the outcome `error` and the failure message — readable in the dashboard activity view and with `kici-admin access-log`. A resume that cannot rebuild its dispatch also fails the run itself and completes the status checks it was blocking, so the pull request never sits behind a check that can no longer clear.
 
-A job can also be held by a [security hold](security/security.md#security-approval-queue) at the same time — that one takes `ci_trust:write`, not `contexts:write`. Both holds must be released before the job runs, and each carries its own expiry, so the first deadline to arrive fails the run. From the CLI, `--job` names both, so pass `--hold-type reviewer` or `--hold-type security` to pick one.
+A job can also be held by a [security hold](security/security.md#security-approval-queue) at the same time — that one takes `ci_trust:write`, not `contexts:write`. Both holds must be released before the job runs, and each carries its own expiry, so the first deadline to arrive fails the job. The run fails when its other jobs end. From the CLI, `--job` names both, so pass `--hold-type reviewer` or `--hold-type security` to pick one.
 
 ### Cancelling a held run
 

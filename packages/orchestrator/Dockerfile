@@ -109,8 +109,10 @@ RUN rm -f .npmrc \
 # stays distroless (no apt/shell/perl); nft is the only host tool it needs
 # (agent network isolation, requires --cap-add=NET_ADMIN at runtime).
 FROM ${DHI_PREFIX}/node:24.22.3-0-debian13-dev@sha256:9354eb131b6856f43fc9c7eba8cb54f5d0200fe7fbf5495bf6065be8a4a43e3b AS nft
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends nftables \
+# apt retries a 5xx 3 times by default, with backoff (1s, 2s, 4s): too short for
+# a mirror outage. 6 retries keep trying for about a minute.
+RUN apt-get -o Acquire::Retries=6 update \
+  && apt-get -o Acquire::Retries=6 install -y --no-install-recommends nftables \
   && rm -rf /var/lib/apt/lists/*
 # Assemble the nft binary + its shared-library closure into a staging rootfs,
 # preserving each file's absolute path. `ldd` resolves the closure to the

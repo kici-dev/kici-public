@@ -3468,11 +3468,16 @@ describe('FirecrackerScalerBackend', () => {
         // before the spawn: the clock here also advances with real time, so on a
         // loaded host a probe can run while spawn() is still returning, and under
         // the default PID-file mock it would read a dead PID and count as gone.
+        // Only this VM's PID file is counted: an earlier test's VM, still watched on
+        // a real timer, reads through the same mock and would take the hanging read.
         let releaseRead!: () => void;
         let reads = 0;
-        mockReadFile.mockImplementation(async () => {
-          reads += 1;
-          if (reads === 2) await new Promise<void>((r) => (releaseRead = r));
+        const pidFile = `${backend.getChrootDir('agent-late')}/firecracker.pid`;
+        mockReadFile.mockImplementation(async (p: string) => {
+          if (String(p) === pidFile) {
+            reads += 1;
+            if (reads === 2) await new Promise<void>((r) => (releaseRead = r));
+          }
           throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         });
         await backend.spawn(['linux', 'firecracker'], 'agent-late', 'ws://localhost:8080/ws/agent');

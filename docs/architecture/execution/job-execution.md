@@ -120,7 +120,7 @@ The sandbox runs `git clone` at the dispatch ref. The job config's `checkoutOpti
 - `fetchDepth` sets `--depth`. It defaults to 1, and `0` clones the full history without `--depth`.
 - `fetchTags: false` adds `--no-tags`. `fetchTags: true` on a shallow clone adds a `git fetch --depth <n> --tags`. Unset, git's default applies: the tags that point at a fetched commit.
 
-For a global workflow, these options apply to the source repository clone. The workflow repository clone stays at depth 1. For a private repository, the sandbox uses the credential in `job.dispatch.sourceAuth`, and `workflowAuth` when a cross-provider global workflow's repository needs its own. Basic auth goes through `http.extraHeader` git config, which keeps the token out of the clone URL. SSH auth goes through `GIT_SSH_COMMAND` with a temporary key. After the clone, the sandbox verifies `HEAD` against the expected SHA. When the branch moved past that SHA, a shallow clone fetches the SHA at a depth of at least 50. A full clone checks it out without a depth.
+For a global workflow, these options apply to the source repository clone. The workflow repository clone stays at depth 1. For a private repository, the sandbox uses the credential in `job.dispatch.sourceAuth`, and `workflowAuth` when a cross-provider global workflow's repository needs its own. Basic auth goes through an `http.extraHeader` entry in the git environment (`GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`), which keeps the token out of the clone URL and the git command line. SSH auth goes through `GIT_SSH_COMMAND` with a temporary key. After the clone, the sandbox verifies `HEAD` against the expected SHA. When the branch moved past that SHA, a shallow clone fetches the SHA at a depth of at least 50. A full clone checks it out without a depth.
 
 **`checkout: false`.** The sandbox clones nothing. It needs only `.kici/` to load the workflow: the cached source tarball restores it, or, when the orchestrator caches no workflow source, the agent copies `.kici/` out of a temporary depth-1 clone. The job's setup log names which one happened.
 
@@ -234,7 +234,7 @@ Every captured line carries the stream it came from (`stdout` or `stderr`) from 
 
 **A failing step's error lands in its own log.** When a step body throws, the error message is emitted into that step's log stream — tagged `stderr` and ordered ahead of the terminal status — instead of only riding `step.complete`. This matters because subprocess wrappers pack the real diagnosis (captured stderr, exit code, kill signal) into the thrown error's message. The logged copy is bounded to 100 lines / 8192 characters and states what it dropped; the full untruncated message still travels on `step.complete`. It goes through the same send path as every other log line, so secret masking applies unchanged.
 
-All three paths converge in the agent's per-step `LogStreamer`. Hooks (`beforeStep`, `afterStep`, `onSuccess`, `onFailure`, `onCancel`, `cleanup`) also run inside a capture scope (`runInStepCapture`). Per-step hooks reuse the step index and land in the step's log. Post-loop and cancel-path hooks allocate their own indices above `steps.length` and appear as dedicated step rows in the dashboard.
+All three paths converge in the agent's per-step `LogStreamer`. Hooks (`beforeStep`, `afterStep`, `onSuccess`, `onFailure`, `onCancel`, `cleanup`) also run inside a capture scope (`runInStepCapture`). Every hook reports its own step row, with its own log, at an index from `steps.length` upward. For step `i`, `beforeStep` reports at `steps.length + 2i` and `afterStep` at `steps.length + 2i + 1`. Post-loop and cancel-path hooks count up from `steps.length`. The dashboard shows each hook as a dedicated step row.
 
 **What gets captured inside an evaluation job (`__init__` / `__build__` / `__dynamic__`, and a global eval round):** these jobs don't use the step sandbox. Their module load and evaluation run in the eval child. A second capture primitive — `AsyncLocalStorage`-scoped `console.*` patching in `packages/agent/src/execution/console-capture.ts` — routes user-supplied output over IPC to a per-job synthetic step-0 `LogStreamer` in the agent.
 
@@ -284,18 +284,22 @@ Log chunks are sent via the buffered `send()` path (not `sendDirect()`), so they
 
 The agent reports status at each lifecycle point using `sendDirect()`, which bypasses the event buffer to ensure protocol messages are delivered immediately when the connection is available. Log chunks use the buffered `send()` path to participate in event buffering during disconnection.
 
-| Message                               | When                                                                 | Key data                                     |
-| ------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------- |
-| `job.status: running`                 | Job starts                                                           | runId, jobId                                 |
-| `job.context`                         | Before sandbox execution                                             | runtime, sandboxType, envVars                |
-| `job.heartbeat`                       | Periodic during execution                                            | runId, jobId, timestamp                      |
-| `step.status: running`                | Each step starts (via IPC)                                           | stepIndex, stepName                          |
-| `step.status: success/failed/skipped` | Each step completes (via IPC); `skipped` when its rule returns false | durationMs, exitCode, signal                 |
-| `log.chunk`                           | During execution (via IPC)                                           | lines (batched)                              |
-| `job.status: success`                 | All steps pass                                                       | durationMs, stepResults                      |
-| `job.status: failed`                  | Any step fails                                                       | durationMs, stepResults, error               |
-| `job.status: cancelled`               | Abort signal                                                         | --                                           |
-| `job.status: skipped`                 | Rule check returns false                                             | durationMs, stepResults (all skipped), error |
+| Message                               | When                                                                 | Key data                                                        |
+| ------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `job.status: running`                 | Job starts                                                           | runId, jobId                                                    |
+| `job.context`                         | Before sandbox execution                                             | runtime, sandboxType, envVars                                   |
+| `job.heartbeat`                       | Periodic during execution                                            | runId, jobId, timestamp                                         |
+| `step.status: running`                | Each step starts (via IPC)                                           | stepIndex, stepName                                             |
+| `step.status: success/failed/skipped` | Each step completes (via IPC); `skipped` when its rule returns false | durationMs; on failure, error `{ message, exitCode?, signal? }` |
+| `log.chunk`                           | During execution (via IPC)                                           | lines (batched)                                                 |
+| `job.status: success`                 | All steps pass                                                       | durationMs, stepResults                                         |
+| `job.status: failed`                  | Any step fails                                                       | durationMs, stepResults, error                                  |
+| `job.status: cancelled`               | Abort signal                                                         | --                                                              |
+| `job.status: skipped`                 | Rule check returns false                                             | durationMs, stepResults (all skipped), error                    |
+
+The orchestrator stores the exit code of a step in `execution_steps.exit_code`. It reads a top-level `exitCode` in the step data first, and then the `exitCode` inside `error`. The `execution_steps` table has no column for the signal.
+
+Each `stepResults` entry of a terminal `job.status` has `name`, `status` and `durationMs`. A failed step also has `error`, which is the error message as a string, and `exitCode` when the step reported one. The GitHub check run summary and its annotations show that exit code.
 
 ## Cleanup
 
@@ -352,8 +356,8 @@ When the orchestrator sends `job.cancel`, the agent:
 1. Looks up the job in `activeJobs` by `jobId`
 2. Calls `abortController.abort(reason)` on the active job
 3. The running phase detects the abort signal at the next check point
-4. If a step is mid-execution, the step's process receives SIGTERM
-5. After the grace period (default 30s for bare-metal/firecracker, 10s for container), the agent force-kills with SIGKILL
+4. The sandbox tells the runner to stop: the running step stops, and the cancel hooks run
+5. When the grace period expires, the agent force-kills with SIGKILL. The grace period is the job's `gracePeriod` capped at 30s (30s when unset) for bare-metal/firecracker, and 10s for container. A force cancel sends SIGKILL at once and runs no hook
 6. Reports `job.status: cancelled`
 7. Cleans up work directory
 

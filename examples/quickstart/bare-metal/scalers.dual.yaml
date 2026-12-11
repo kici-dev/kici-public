@@ -37,7 +37,7 @@ scalers:
         # orchestrator, set the same version here and restart it;
         # `kici-admin orchestrator upgrade` warns when this image is older
         # than the upgrade target.
-        image: quay.io/kici-dev/kici-agent:0.29.0@sha256:5eee43cead662decc402cdb41b1e8302fa3df19b57576cfc6665cfe4ca4a529c
+        image: quay.io/kici-dev/kici-agent:0.30.0@sha256:9cc6cc59df4b124cb9d79a953b68e646cd85b2e53a81e89a66221e9d5a3f93cf
 
   - name: bare-metal-default
     type: bare-metal

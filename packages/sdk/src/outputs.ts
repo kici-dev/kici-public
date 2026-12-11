@@ -134,8 +134,9 @@ export function createStepOutputProxy<T>(stepRef: StepNameRef): OutputProxy<T> {
 }
 
 /**
- * Lazy proxy over the module-global job outputs map. Multi-step jobs:
- * `job.result.stepName.field`; single-step (run shorthand) jobs: `job.result.field`.
+ * Lazy proxy over the module-global job outputs map, keyed by step name:
+ * `job.result.stepName.field`. A run shorthand job's only step is `step-1`:
+ * `job.result['step-1'].field`.
  */
 export function createJobOutputProxy<TOutputs = any>(jobName: string): OutputProxy<TOutputs> {
   return new Proxy({} as OutputProxy<TOutputs>, {

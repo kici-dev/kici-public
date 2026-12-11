@@ -132,6 +132,8 @@ export interface ApprovalHandlerDeps {
   teamMembershipLookup: TeamMembershipLookup;
   /** Re-dispatch a released job hold (consumes its pending context). */
   resumeJob: (signal: ReleaseSignal) => Promise<void>;
+  /** Fail the job of a rejected job hold — see `onJobReject` on `ApplyDecisionDeps`. */
+  rejectJob: ApplyDecisionDeps['onJobReject'];
   /** Notify a waiting agent that a step hold released (step scope). */
   resumeStep?: (signal: ReleaseSignal) => Promise<void>;
   /** Notify a waiting agent that a step hold was rejected (step scope). */
@@ -1554,6 +1556,7 @@ export class DashboardContextHandler {
           return triggererSubjectFor(row?.triggered_by);
         },
         onJobRelease: (signal) => approvals.resumeJob(signal),
+        onJobReject: (hold, failureReason) => approvals.rejectJob(hold, failureReason),
         onStepRelease: approvals.resumeStep ? (signal) => approvals.resumeStep!(signal) : undefined,
         onStepReject: approvals.rejectStep
           ? (heldRunId, reason) => approvals.rejectStep!(heldRunId, reason)

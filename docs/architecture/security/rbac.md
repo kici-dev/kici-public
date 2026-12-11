@@ -277,12 +277,12 @@ The dashboard API authenticates callers via OIDC and resolves the calling user's
 
 Several different credentials reach `/api/v1/*`, and each one resolves to a `userId` on the request context. The context records **which** credential it was:
 
-| Kind              | Credential                          | Set by                                            |
-| ----------------- | ----------------------------------- | ------------------------------------------------- |
-| `jwt`             | An OIDC browser session — a JWT     | Signing in to the dashboard                       |
-| `pat`             | A `kici_pat_` personal access token | `kici login`, `kici pat create`, or the dashboard |
-| `org_key`         | A `kici_sk_` organization API key   | Dashboard → Settings → API keys                   |
-| `service_account` | A `kici_sa_` service account key    | Dashboard → Settings → Service accounts           |
+| Kind              | Credential                          | Set by                                                                  |
+| ----------------- | ----------------------------------- | ----------------------------------------------------------------------- |
+| `jwt`             | An OIDC browser session — a JWT     | Signing in to the dashboard                                             |
+| `pat`             | A `kici_pat_` personal access token | `kici login`, `kici pat create`, or the dashboard                       |
+| `org_key`         | A `kici_sk_` organization API key   | Dashboard → Settings → API keys                                         |
+| `service_account` | A `kici_sa_` service account key    | `POST /api/v1/orgs/:customerId/service-accounts`, with `api_keys:admin` |
 
 Permissions answer "may this user do this". The kind answers a different question: "may this credential do it at all". A route may accept a subset of the kinds, and a request whose kind is absent is **denied**. So an authentication path that sets a user without recording its credential fails closed, and adding a credential type cannot silently widen a restricted route.
 

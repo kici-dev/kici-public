@@ -514,6 +514,50 @@ describe('JobRunner', () => {
     expect(failedStatus.data?.stepResults).toHaveLength(2);
   });
 
+  it('job.status step results carry the exit code of a failed step', async () => {
+    resetSandboxMocks({
+      status: 'failed',
+      stepResults: [
+        { name: 'build', stepIndex: 0, status: 'success', durationMs: 10 },
+        {
+          name: 'unit-tests',
+          stepIndex: 1,
+          status: 'failed',
+          durationMs: 50,
+          error: { message: 'Command failed: vitest run', exitCode: 1 },
+        },
+        {
+          name: 'killed',
+          stepIndex: 2,
+          status: 'failed',
+          durationMs: 5,
+          error: { message: 'killed', signal: 'SIGKILL' },
+        },
+      ],
+      durationMs: 65,
+    });
+
+    const deps = makeDeps();
+    await new JobRunner(deps).execute(makeDispatch());
+
+    const failedStatus = deps.messages.find(
+      (m) => m.type === 'job.status' && (m as { state: string }).state === 'failed',
+    ) as { data?: { stepResults?: Array<Record<string, unknown>> } };
+    const [build, unitTests, killed] = failedStatus.data!.stepResults!;
+    // fails-when: the agent drops error.exitCode when it flattens the step error to its message
+    expect(unitTests).toEqual({
+      name: 'unit-tests',
+      status: 'failed',
+      durationMs: 50,
+      error: 'Command failed: vitest run',
+      exitCode: 1,
+    });
+    // breaks-if-wrong: a step with no exit code must not get one
+    expect(killed).not.toHaveProperty('exitCode');
+    expect(killed.error).toBe('killed');
+    expect(build).not.toHaveProperty('exitCode');
+  });
+
   it('failed init phase (stepCount 0): logs the job-level cause in the failure line', async () => {
     resetSandboxMocks({
       status: 'failed',
@@ -1508,7 +1552,7 @@ describe('JobRunner', () => {
 
     runner.cancel(dispatch.jobId, 'user cancelled');
 
-    expect(mockSandboxInstance.abort).toHaveBeenCalled();
+    expect(mockSandboxInstance.abort).toHaveBeenCalledWith({ force: false });
 
     // Resolve the execution so the test can finish cleanly
     resolveExecution({
@@ -1519,6 +1563,60 @@ describe('JobRunner', () => {
 
     await executePromise;
   });
+
+  it('cancel: a force cancel reaches the active sandbox as force', async () => {
+    let resolveExecution!: (value: JobExecutionResult) => void;
+    mockSandboxInstance.executeJob.mockReset().mockReturnValue(
+      new Promise<JobExecutionResult>((resolve) => {
+        resolveExecution = resolve;
+      }),
+    );
+
+    const runner = new JobRunner(makeDeps());
+    const dispatch = makeDispatch();
+    const executePromise = runner.execute(dispatch);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // fails-when: the job runner drops the force flag of job.cancel, so a
+    // force cancel waits the grace period and runs the cancel hooks.
+    runner.cancel(dispatch.jobId, 'force cancelled', true);
+    expect(mockSandboxInstance.abort).toHaveBeenCalledWith({ force: true });
+
+    resolveExecution({ status: 'cancelled', stepResults: [], durationMs: 0 });
+    await executePromise;
+  });
+
+  it.each([
+    { force: true, expected: true },
+    { force: false, expected: false },
+  ])(
+    'cancel: the between-jobs phase sees forceCancelled=$expected after a cancel with force=$force',
+    async ({ force, expected }) => {
+      let resolveExecution!: (value: JobExecutionResult) => void;
+      mockSandboxInstance.executeJob.mockReset().mockReturnValue(
+        new Promise<JobExecutionResult>((resolve) => {
+          resolveExecution = resolve;
+        }),
+      );
+      const afterJob = vi.fn().mockResolvedValue(undefined);
+      const runner = new JobRunner({
+        ...makeDeps(),
+        betweenJobsController: { afterJob } as unknown as JobRunnerDeps['betweenJobsController'],
+      });
+      const dispatch = makeDispatch();
+      const executePromise = runner.execute(dispatch);
+      await new Promise((r) => setTimeout(r, 20));
+
+      runner.cancel(dispatch.jobId, 'cancelled', force);
+      resolveExecution({ status: 'cancelled', stepResults: [], durationMs: 0 });
+      await executePromise;
+
+      // fails-when: the force fact never reaches the between-jobs phase, so a
+      // force-cancelled job gets its cleanup re-run out-of-band.
+      // breaks-if-wrong: a graceful cancel must not read as forced.
+      expect(afterJob).toHaveBeenCalledWith(expect.objectContaining({ forceCancelled: expected }));
+    },
+  );
 
   it('status order: running then success', async () => {
     const deps = makeDeps();

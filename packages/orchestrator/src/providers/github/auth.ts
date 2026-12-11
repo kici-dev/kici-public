@@ -44,6 +44,17 @@ export function createAppOctokit(config: GitHubAppConfig): Octokit {
 }
 
 /**
+ * {@link createAppOctokit}, with the App JWT signed once before any request. A
+ * malformed private key fails here as a local error, so a caller can tell it
+ * apart from a failed request to GitHub.
+ */
+export async function createSignedAppOctokit(config: GitHubAppConfig): Promise<Octokit> {
+  const octokit = createAppOctokit(config);
+  await octokit.auth({ type: 'app' });
+  return octokit;
+}
+
+/**
  * Credentials for GitHub operations requiring installation-level access.
  */
 export interface GitHubCredentials {

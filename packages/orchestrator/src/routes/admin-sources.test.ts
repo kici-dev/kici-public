@@ -3,22 +3,11 @@ import { createSourceRoutes } from './admin-sources.js';
 import { Hono } from 'hono';
 import { DuplicateSourceError, type SourceStore } from '../sources/source-store.js';
 import { validateGitHubSource } from '../sources/source-validator.js';
+import { createMockSourceStore } from './admin-sources.test-helpers.js';
 
 vi.mock('../sources/source-validator.js', () => ({
   validateGitHubSource: vi.fn().mockResolvedValue({ valid: true, appName: 'Test' }),
 }));
-
-function createMockSourceStore(overrides?: Partial<SourceStore>): SourceStore {
-  return {
-    addSource: vi.fn(),
-    listSources: vi.fn().mockResolvedValue([]),
-    getSource: vi.fn().mockResolvedValue(null),
-    getSourceWithSecrets: vi.fn().mockResolvedValue(null),
-    updateSource: vi.fn(),
-    removeSource: vi.fn(),
-    ...overrides,
-  } as unknown as SourceStore;
-}
 
 describe('admin source routes', () => {
   describe('PATCH /sources/:routingKey', () => {
@@ -221,8 +210,11 @@ describe('admin source routes', () => {
       });
       const app = createSourceRoutes({
         sourceStore,
-        fetchAppIdentity,
-        fetchAppInstallations: vi.fn().mockResolvedValue([]),
+        githubApp: {
+          createClient: vi.fn().mockResolvedValue({ request: vi.fn() }),
+          fetchIdentity: fetchAppIdentity,
+          fetchInstallations: vi.fn().mockResolvedValue([]),
+        },
       });
 
       const res = await app.request('/sources/refresh-all', { method: 'POST' });

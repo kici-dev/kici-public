@@ -220,12 +220,15 @@ FROM ${DHI_PREFIX}/node:24.22.3-0-debian13-dev@sha256:9354eb131b6856f43fc9c7eba8
 # containers it starts from this image, and each of those runs one job. A
 # long-lived container someone runs from this image has no sudo unless it is
 # started with `--group-add 1990`.
-RUN apt-get update \
+#
+# apt retries a 5xx 3 times by default, with backoff (1s, 2s, 4s): too short for
+# a mirror outage. 6 retries keep trying for about a minute.
+RUN apt-get -o Acquire::Retries=6 update \
   && CURL_VER="$(apt-cache policy curl | awk '/Candidate:/{print $2}')" \
   && { [ -n "$CURL_VER" ] && [ "$CURL_VER" != '(none)' ]; } \
   && NCURSES_VER="$(apt-cache policy libncursesw6 | awk '/Candidate:/{print $2}')" \
   && { [ -n "$NCURSES_VER" ] && [ "$NCURSES_VER" != '(none)' ]; } \
-  && apt-get install -y --no-install-recommends --allow-downgrades \
+  && apt-get -o Acquire::Retries=6 install -y --no-install-recommends --allow-downgrades \
        git bash "curl=$CURL_VER" "libcurl4t64=$CURL_VER" gzip xz-utils iptables tini \
        "libncursesw6=$NCURSES_VER" "libtinfo6=$NCURSES_VER" \
        procps hostname iproute2 iputils-ping unzip zstd jq file less rsync sudo passwd \

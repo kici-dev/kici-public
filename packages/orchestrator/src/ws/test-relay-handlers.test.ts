@@ -1,8 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   AccessLogSource,
   ExecutionRunStatus,
   TEST_RUN_LOG_CURSOR_START,
+  TestTriggerStatus,
   type ActorPrincipal,
 } from '@kici-dev/engine';
 import { DispatchQueueStatus } from '../queue/job-queue.js';
@@ -15,6 +19,8 @@ import {
   type TestRelayHandlerDeps,
 } from './test-relay-handlers.js';
 import * as testPipeline from '../pipeline/test-pipeline.js';
+import { FilesystemCacheStorage } from '../storage/filesystem.js';
+import { generateSigningSecret } from '../storage/sign-url.js';
 
 vi.mock('../pipeline/test-pipeline.js', async (orig) => {
   const actual = await orig<typeof testPipeline>();
@@ -105,20 +111,26 @@ describe('handleTestTrigger', () => {
   beforeEach(() => vi.mocked(testPipeline.processTestTrigger).mockReset());
 
   it('resolves overlay from cliPublicKey, calls processTestTrigger, writes access_log', async () => {
+    const getObjectSize = vi.fn().mockResolvedValue(17);
     const initMeta = vi.fn().mockResolvedValue(undefined);
     const getUrl = vi.fn().mockResolvedValue('https://dl.example/tarball.enc');
     const { db } = makeDbMock({
-      uploadRow: { storage_key: 'k/up.enc', encryption_private_key: 'priv-b64', sha: 'c0ffee' },
+      uploadRow: {
+        storage_key: 'k/up.enc',
+        encryption_private_key: 'priv-b64',
+        sha: 'c0ffee',
+        expires_at: new Date(Date.now() + 60_000),
+      },
     });
     vi.mocked(testPipeline.processTestTrigger).mockResolvedValue({
       runId: 'run-1',
-      status: 'accepted',
+      status: TestTriggerStatus.enum.accepted,
       jobIds: ['j1', 'j2'],
     });
     const record = vi.fn().mockResolvedValue(undefined);
     const deps = {
       db,
-      cacheStorage: { initMeta, getUrl },
+      cacheStorage: { getObjectSize, initMeta, getUrl },
       accessLog: { record },
       orgId: 'org_abc',
       routingKey: 'remote:org_abc',
@@ -150,7 +162,11 @@ describe('handleTestTrigger', () => {
     });
     // fails-when: the upload's commit is not handed on, so a run whose event names no SHA records a branch
     expect(call.uploadSha).toBe('c0ffee');
-    expect(result).toEqual({ runId: 'run-1', status: 'accepted', jobIds: ['j1', 'j2'] });
+    expect(result).toEqual({
+      runId: 'run-1',
+      status: TestTriggerStatus.enum.accepted,
+      jobIds: ['j1', 'j2'],
+    });
     expect(record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'run.trigger', outcome: 'allowed', actor: ACTOR }),
     );
@@ -169,7 +185,7 @@ describe('handleTestTrigger', () => {
     vi.mocked(testPipeline.processTestTrigger).mockResolvedValue({
       runId: 'run-a',
       runs,
-      status: 'accepted',
+      status: TestTriggerStatus.enum.accepted,
       jobIds: ['j1', 'j2'],
     });
     const record = vi.fn().mockResolvedValue(undefined);
@@ -200,7 +216,7 @@ describe('handleTestTrigger', () => {
     const { db } = makeDbMock({});
     vi.mocked(testPipeline.processTestTrigger).mockResolvedValue({
       runId: 'run-2',
-      status: 'accepted',
+      status: TestTriggerStatus.enum.accepted,
       jobIds: [],
     });
     const record = vi.fn().mockResolvedValue(undefined);
@@ -226,51 +242,174 @@ describe('handleTestTrigger', () => {
     );
   });
 
-  it('does NOT resolve an overlay when cliPublicKey is absent (no-secrets run regression)', async () => {
-    // Guards the empty-workDir no-secrets fullRepo run: the overlay key comes
-    // from `cliPublicKey`, never `encryptedSecretsKey`.
-    const initMeta = vi.fn().mockResolvedValue(undefined);
-    const getUrl = vi.fn().mockResolvedValue('https://dl.example/tarball.enc');
-    const { db } = makeDbMock({
-      uploadRow: { storage_key: 'k/up.enc', encryption_private_key: 'priv-b64' },
-    });
-    vi.mocked(testPipeline.processTestTrigger).mockResolvedValue({
-      runId: 'run-3',
-      status: 'accepted',
-      jobIds: ['j1'],
-    });
-    const record = vi.fn().mockResolvedValue(undefined);
-    const deps = {
-      db,
-      cacheStorage: { initMeta, getUrl },
-      accessLog: { record },
-    } as unknown as TestRelayHandlerDeps;
+  describe('refuses a trigger whose upload it cannot serve', () => {
+    const LIVE_UPLOAD = {
+      storage_key: 'k/up.enc',
+      encryption_private_key: 'priv-b64',
+      sha: 'c0ffee',
+      expires_at: new Date(Date.now() + 60_000),
+    };
 
-    await handleTestTrigger(
-      {
-        type: 'test.relay.trigger',
-        requestId: 'r4',
-        actor: ACTOR,
-        routingKey: 'remote:org_abc',
-        fixtureId: 'fix-3',
-        event: { type: 'push', targetBranch: 'main', payload: {} },
-        uploadId: 'up-2',
-        // No cliPublicKey. run-remote always sends one, so this guards the
-        // contract, not the happy path.
-      },
-      deps,
-    );
+    let dir: string;
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'test-relay-upload-'));
+    });
+    afterEach(async () => {
+      await rm(dir, { recursive: true, force: true });
+    });
 
-    expect(initMeta).not.toHaveBeenCalled();
-    const call = vi.mocked(testPipeline.processTestTrigger).mock.calls[0][0];
-    expect(call.resolvedOverlay).toBeUndefined();
+    function fsStorage(ttlMs = 60_000): FilesystemCacheStorage {
+      return new FilesystemCacheStorage({
+        basePath: dir,
+        ttlMs,
+        baseUrl: 'http://orch.local:10143',
+        signingSecret: generateSigningSecret(),
+      });
+    }
+
+    /** Write the tarball as a presigned PUT does: the data file, with no metadata. */
+    async function putTarball(storage: FilesystemCacheStorage): Promise<void> {
+      const path = storage.pathFor(LIVE_UPLOAD.storage_key);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, 'encrypted-overlay');
+    }
+
+    async function triggerWithUpload(opts: {
+      uploadRow?: unknown;
+      cliPublicKey?: string;
+      encryptedSecretsKey?: string;
+      storage?: FilesystemCacheStorage | null;
+    }) {
+      const { db } = makeDbMock({ uploadRow: opts.uploadRow });
+      const record = vi.fn().mockResolvedValue(undefined);
+      const deps = {
+        db,
+        ...(opts.storage !== null && { cacheStorage: opts.storage ?? fsStorage() }),
+        accessLog: { record },
+      } as unknown as TestRelayHandlerDeps;
+      const result = await handleTestTrigger(
+        {
+          type: 'test.relay.trigger',
+          requestId: 'r4',
+          actor: ACTOR,
+          routingKey: 'remote:org_abc',
+          fixtureId: 'fix-3',
+          event: { type: 'push', targetBranch: 'main', payload: {} },
+          uploadId: 'up-2',
+          ...(opts.cliPublicKey && { cliPublicKey: opts.cliPublicKey }),
+          ...(opts.encryptedSecretsKey && { encryptedSecretsKey: opts.encryptedSecretsKey }),
+        },
+        deps,
+      );
+      return { result, record };
+    }
+
+    async function expectRefused(
+      run: Awaited<ReturnType<typeof triggerWithUpload>>,
+      reason: string,
+    ): Promise<void> {
+      // fails-when: the trigger dispatches without the overlay and runs the committed tree
+      expect(testPipeline.processTestTrigger).not.toHaveBeenCalled();
+      expect(run.result).toMatchObject({ status: TestTriggerStatus.enum.rejected, jobIds: [] });
+      expect(run.result.reason).toContain('up-2');
+      expect(run.result.reason).toContain(reason);
+      expect(run.result.runId).toBeTruthy();
+      await vi.waitFor(() =>
+        expect(run.record).toHaveBeenCalledWith(
+          expect.objectContaining({
+            outcome: 'denied',
+            target: { type: 'run', id: run.result.runId },
+          }),
+        ),
+      );
+    }
+
+    it('an upload id with no row', async () => {
+      await expectRefused(
+        await triggerWithUpload({ cliPublicKey: 'pub' }),
+        'does not exist on this orchestrator',
+      );
+    });
+
+    it('an expired upload', async () => {
+      await expectRefused(
+        await triggerWithUpload({
+          cliPublicKey: 'pub',
+          uploadRow: { ...LIVE_UPLOAD, expires_at: new Date(Date.now() - 1_000) },
+        }),
+        'has expired',
+      );
+    });
+
+    it('an upload whose tarball is not in object storage', async () => {
+      const storage = fsStorage();
+      // fails-when: initMeta() runs first, writes metadata for the missing tarball, and getUrl() signs it
+      await expectRefused(
+        await triggerWithUpload({ cliPublicKey: 'pub', uploadRow: LIVE_UPLOAD, storage }),
+        'has no tarball in object storage',
+      );
+      expect(await storage.getMetadata(LIVE_UPLOAD.storage_key)).toBeNull();
+    });
+
+    it('an upload whose tarball expires before the URL is signed', async () => {
+      const storage = fsStorage(-1);
+      await putTarball(storage);
+      await expectRefused(
+        await triggerWithUpload({ cliPublicKey: 'pub', uploadRow: LIVE_UPLOAD, storage }),
+        'no download URL',
+      );
+    });
+
+    it('an upload id without the overlay key (cliPublicKey)', async () => {
+      // The overlay key is `cliPublicKey`, never `encryptedSecretsKey`.
+      // fails-when: the handler falls back to `msg.cliPublicKey ?? msg.encryptedSecretsKey`
+      const storage = fsStorage();
+      await putTarball(storage);
+      await expectRefused(
+        await triggerWithUpload({
+          uploadRow: LIVE_UPLOAD,
+          encryptedSecretsKey: 'secrets-pub',
+          storage,
+        }),
+        'has no overlay key (cliPublicKey)',
+      );
+    });
+
+    it('an orchestrator with no object storage', async () => {
+      await expectRefused(
+        await triggerWithUpload({ cliPublicKey: 'pub', uploadRow: LIVE_UPLOAD, storage: null }),
+        'no object storage',
+      );
+    });
+
+    it('still dispatches a live upload, with its overlay', async () => {
+      // breaks-if-wrong: a fresh upload with its tarball and both keys must keep reaching the pipeline
+      vi.mocked(testPipeline.processTestTrigger).mockResolvedValue({
+        runId: 'run-3',
+        status: TestTriggerStatus.enum.accepted,
+        jobIds: ['j1'],
+      });
+      const storage = fsStorage();
+      await putTarball(storage);
+      const { result } = await triggerWithUpload({
+        cliPublicKey: 'pub',
+        uploadRow: LIVE_UPLOAD,
+        storage,
+      });
+      expect(result.status).toBe(TestTriggerStatus.enum.accepted);
+      const overlay = vi.mocked(testPipeline.processTestTrigger).mock.calls[0][0].resolvedOverlay;
+      expect(overlay).toMatchObject({ cliPublicKey: 'pub', orchestratorPrivateKey: 'priv-b64' });
+      expect(overlay?.tarballUrl).toMatch(
+        /^http:\/\/orch\.local:10143\/api\/v1\/cache\/blob\/k\/up\.enc\?sig=/,
+      );
+    });
   });
 
   it('records a denied access_log row and returns reason on rejection', async () => {
     const { db } = makeDbMock({});
     vi.mocked(testPipeline.processTestTrigger).mockResolvedValue({
       runId: 'run-2',
-      status: 'rejected',
+      status: TestTriggerStatus.enum.rejected,
       reason: 'no matching trigger',
       jobIds: [],
     });
@@ -291,7 +430,7 @@ describe('handleTestTrigger', () => {
 
     expect(result).toEqual({
       runId: 'run-2',
-      status: 'rejected',
+      status: TestTriggerStatus.enum.rejected,
       reason: 'no matching trigger',
       jobIds: [],
     });
@@ -784,7 +923,7 @@ describe('handleTestTrigger attribution', () => {
   it('threads the relayed actor into the pipeline', async () => {
     vi.mocked(testPipeline.processTestTrigger).mockResolvedValue({
       runId: 'run-1',
-      status: 'accepted',
+      status: TestTriggerStatus.enum.accepted,
       jobIds: [],
     });
 
@@ -799,7 +938,7 @@ describe('handleTestTrigger attribution', () => {
     // and `triggered_by_agent_label`.
     vi.mocked(testPipeline.processTestTrigger).mockResolvedValue({
       runId: 'run-2',
-      status: 'accepted',
+      status: TestTriggerStatus.enum.accepted,
       jobIds: [],
     });
 

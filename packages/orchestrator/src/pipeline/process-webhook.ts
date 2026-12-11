@@ -133,6 +133,7 @@ import {
   type ProcessingDeps,
 } from './processor.js';
 import { warnStaleCompileSchemas } from '../registration/compile-schema-staleness.js';
+import { endHeldJob } from '../approvals/end-held-job.js';
 
 const logger = createLogger({ prefix: 'pipeline' });
 
@@ -1050,6 +1051,7 @@ async function handleApprovalCommentIfPresent(args: {
     resolvedOrgId,
   );
 
+  const { executionTracker: tracker, db } = deps;
   const result = await handleApprovalComment({
     commentBody,
     commenterUsername: senderUsername,
@@ -1095,6 +1097,11 @@ async function handleApprovalCommentIfPresent(args: {
     // replays the stored dispatch, rejection cancels the run and drops it.
     onWorkflowRelease: (signal) => resumeWorkflow(signal, deps, deps.db),
     onWorkflowReject: (hold, reason) => rejectWorkflow(hold, deps, deps.db, reason),
+    onJobReject:
+      tracker && db
+        ? (hold, failureReason) =>
+            endHeldJob({ db, executionTracker: tracker }, hold, failureReason)
+        : undefined,
   });
 
   if (result.handled) {

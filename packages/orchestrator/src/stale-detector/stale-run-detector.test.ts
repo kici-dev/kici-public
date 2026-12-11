@@ -168,8 +168,7 @@ describe('StaleRunDetector — wait-timer release routing', () => {
       ...deps,
       heldRunStore: {
         releaseDueWaitHolds: vi.fn().mockResolvedValue(released),
-        expireOverdue: vi.fn().mockResolvedValue(0),
-        listOverdue: vi.fn().mockResolvedValue([]),
+        expireOverdue: vi.fn().mockResolvedValue([]),
       } as unknown as StaleRunDetectorDeps['heldRunStore'],
       ...handlers,
     } as StaleRunDetectorDeps);
@@ -422,21 +421,25 @@ describe('StaleRunDetector', () => {
       hold_scope: 'job',
     };
     const heldRunStore = {
-      listOverdue: vi.fn().mockResolvedValue([overdueHold]),
-      expireOverdue: vi.fn().mockResolvedValue(1),
+      expireOverdue: vi.fn().mockResolvedValue([overdueHold]),
     } as unknown as StaleRunDetectorDeps['heldRunStore'];
     const record = vi.fn().mockResolvedValue(undefined);
     const failRun = vi.fn().mockResolvedValue(undefined);
+    const endHeldJob = vi.fn().mockResolvedValue(undefined);
 
     const detector = new StaleRunDetector({
       ...makeDeps(db, mocks),
       heldRunStore,
       failRun,
+      endHeldJob,
       accessLogWriter: { record } as never,
     });
     await detector.scan();
 
-    expect(failRun).toHaveBeenCalledWith('run-9', expect.stringContaining('Approval expired'));
+    // fails-when: a job-scoped expiry fails the whole run, which finalizes it under a
+    // still-running sibling and never completes the run's checks.
+    expect(endHeldJob).toHaveBeenCalledWith(overdueHold, 'Approval expired for job hold');
+    expect(failRun).not.toHaveBeenCalled();
     expect(record).toHaveBeenCalledWith(
       expect.objectContaining({
         orgId: 'org-7',
@@ -469,7 +472,7 @@ describe('StaleRunDetector', () => {
       // The wait-timer sweep's `hold_type` filter excludes `security`, so a security hold
       // only reaches the expire path.
       releaseDueWaitHolds: vi.fn().mockResolvedValue([]),
-      listOverdue: vi.fn().mockResolvedValue([
+      expireOverdue: vi.fn().mockResolvedValue([
         {
           id: 'hold-fork',
           org_id: 'org-7',
@@ -478,9 +481,9 @@ describe('StaleRunDetector', () => {
           hold_scope: 'workflow',
         },
       ]),
-      expireOverdue: vi.fn().mockResolvedValue(1),
     } as unknown as StaleRunDetectorDeps['heldRunStore'];
     const failRun = vi.fn().mockResolvedValue(undefined);
+    const endHeldJob = vi.fn().mockResolvedValue(undefined);
     const onWorkflowRelease = vi.fn().mockResolvedValue(undefined);
     const onJobRelease = vi.fn().mockResolvedValue(undefined);
 
@@ -488,12 +491,15 @@ describe('StaleRunDetector', () => {
       ...makeDeps(db, mocks),
       heldRunStore,
       failRun,
+      endHeldJob,
       onWorkflowRelease,
       onJobRelease,
     } as StaleRunDetectorDeps);
     await detector.scan();
 
-    expect(failRun).toHaveBeenCalledWith('run-fork', expect.stringContaining('Approval expired'));
+    // breaks-if-wrong: a workflow-scoped hold has no dispatched job, so its run still fails whole.
+    expect(failRun).toHaveBeenCalledWith('run-fork', 'Approval expired for workflow hold');
+    expect(endHeldJob).not.toHaveBeenCalled();
     expect(onWorkflowRelease).not.toHaveBeenCalled();
     expect(onJobRelease).not.toHaveBeenCalled();
     // Expiry drops the stored context too: an unanswered hold (the common fork-PR outcome)
@@ -517,7 +523,7 @@ describe('StaleRunDetector', () => {
 
     const heldRunStore = {
       releaseDueWaitHolds: vi.fn().mockResolvedValue([]),
-      listOverdue: vi.fn().mockResolvedValue([
+      expireOverdue: vi.fn().mockResolvedValue([
         {
           id: 'hold-job',
           org_id: 'org-7',
@@ -526,7 +532,6 @@ describe('StaleRunDetector', () => {
           hold_scope: 'job',
         },
       ]),
-      expireOverdue: vi.fn().mockResolvedValue(1),
     } as unknown as StaleRunDetectorDeps['heldRunStore'];
 
     const detector = new StaleRunDetector({
@@ -570,7 +575,7 @@ describe('StaleRunDetector', () => {
 
     const heldRunStore = {
       releaseDueWaitHolds: vi.fn().mockResolvedValue([]),
-      listOverdue: vi.fn().mockResolvedValue([
+      expireOverdue: vi.fn().mockResolvedValue([
         {
           id: 'hold-fork',
           org_id: 'org-7',
@@ -579,7 +584,6 @@ describe('StaleRunDetector', () => {
           hold_scope: 'workflow',
         },
       ]),
-      expireOverdue: vi.fn().mockResolvedValue(1),
     } as unknown as StaleRunDetectorDeps['heldRunStore'];
 
     const detector = new StaleRunDetector({
@@ -644,6 +648,19 @@ describe('StaleRunDetector', () => {
       // last job a sibling saw stays in this coordinator's memory for the life
       // of the process.
       expect(mocks.executionTracker.pruneRunsFinishedElsewhere).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries the ending of stranded held jobs on every tick', async () => {
+      const mocks = createDeps();
+      const endStrandedHeldJobs = vi.fn().mockResolvedValue(0);
+      const detector = new StaleRunDetector({
+        ...makeDeps(createSequentialDb({ selects: [], updates: [] }), mocks),
+        endStrandedHeldJobs,
+      });
+      await detector.scan();
+      // fails-when: nothing on the tick calls the retry, so a job a rejected hold left as a
+      // pending placeholder keeps its run open forever.
+      expect(endStrandedHeldJobs).toHaveBeenCalledTimes(1);
     });
 
     it('leaves a run alone while its window holder is alive', async () => {
@@ -718,7 +735,7 @@ describe('StaleRunDetector', () => {
 
       const heldRunStore = {
         releaseDueWaitHolds: vi.fn().mockResolvedValue([]),
-        listOverdue: vi.fn().mockResolvedValue([
+        expireOverdue: vi.fn().mockResolvedValue([
           {
             id: 'hold-expiring',
             org_id: 'org-7',
@@ -734,7 +751,6 @@ describe('StaleRunDetector', () => {
               : null,
           },
         ]),
-        expireOverdue: vi.fn().mockResolvedValue(1),
       } as unknown as StaleRunDetectorDeps['heldRunStore'];
 
       const detector = new StaleRunDetector({
@@ -782,7 +798,7 @@ describe('StaleRunDetector', () => {
 
     it('closes the check of an expired JOB-scoped hold too', async () => {
       // A job-scoped hold posts the same shared check but skips the workflow-only branch; a
-      // check left `in_progress` stays so, since the row leaves `pending` and `listOverdue`.
+      // check left `in_progress` stays so, since the row leaves `pending` in this sweep.
       const postCheckStatus = vi.fn().mockResolvedValue(undefined);
       const mocks = await runExpirySweep('build (18)', postCheckStatus, HoldScope.enum.job);
 
@@ -799,9 +815,8 @@ describe('StaleRunDetector', () => {
     });
 
     it('settles once for a commit whose whole batch expires in one sweep', async () => {
-      // `expireOverdue()` runs AFTER this loop, so the whole batch is still `pending`. Without
-      // excluding the batch each hold sees the other as a live contender, neither posts, and
-      // the shared check stays `in_progress` forever; tracking the commit avoids a repeat write.
+      // The flip takes the whole batch out of `pending` before the loop, so neither hold sees
+      // the other as a live contender; tracking the commit avoids a repeat write.
       const postCheckStatus = vi.fn().mockResolvedValue(undefined);
       const mocks = createDeps();
       const overdue = [
@@ -829,14 +844,13 @@ describe('StaleRunDetector', () => {
           { executeResult: [] },
           { executeResult: [] },
           { executeResult: [] },
-          // hold-a: run row, then the pending set, holding BOTH rows (neither flipped yet).
+          // hold-a: run row, then the pending set, empty since the flip expired both rows.
           { executeTakeFirstResult: RUN_ROW },
-          { executeResult: overdue },
+          { executeResult: [] },
           // hold-b: the commit is settled, so it returns before the contention query; the row
-          // is configured anyway so dropping the batch exclusion makes hold-b refuse too,
-          // rather than pick up the post hold-a was denied.
+          // is configured anyway so dropping the commit tracking makes hold-b post a second time.
           { executeTakeFirstResult: RUN_ROW },
-          { executeResult: overdue },
+          { executeResult: [] },
         ],
         updates: [],
       });
@@ -845,8 +859,7 @@ describe('StaleRunDetector', () => {
         ...makeDeps(db, mocks),
         heldRunStore: {
           releaseDueWaitHolds: vi.fn().mockResolvedValue([]),
-          listOverdue: vi.fn().mockResolvedValue(overdue),
-          expireOverdue: vi.fn().mockResolvedValue(2),
+          expireOverdue: vi.fn().mockResolvedValue(overdue),
         } as unknown as StaleRunDetectorDeps['heldRunStore'],
         failRun: vi.fn().mockResolvedValue(undefined),
         resolveCheckStatusPoster: () => ({ postCheckStatus }) as never,
@@ -898,8 +911,7 @@ describe('StaleRunDetector', () => {
     };
     const heldRunStore = {
       releaseDueWaitHolds: vi.fn().mockResolvedValue([waitSignal]),
-      listOverdue: vi.fn().mockResolvedValue([]),
-      expireOverdue: vi.fn().mockResolvedValue(0),
+      expireOverdue: vi.fn().mockResolvedValue([]),
     } as unknown as StaleRunDetectorDeps['heldRunStore'];
     const onWorkflowRelease = vi.fn().mockResolvedValue(undefined);
     const failRun = vi.fn().mockResolvedValue(undefined);

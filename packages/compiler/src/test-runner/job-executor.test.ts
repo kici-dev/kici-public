@@ -503,7 +503,7 @@ describe('job-executor', () => {
       });
     });
 
-    it('should flatten cross-job outputs for single-step (run shorthand) jobs', async () => {
+    it('keys a run-shorthand job’s cross-job outputs under step-1, as the agent does', async () => {
       const setupJob = job('setup', {
         runsOn: 'kici:os:linux',
         run: async () => {
@@ -516,8 +516,7 @@ describe('job-executor', () => {
         needs: [setupJob],
         steps: [
           step('deploy', async (ctx) => {
-            const outputs = ctx.jobOutputs(setupJob);
-            return { deployedEnv: outputs.env, deployedVersion: outputs.version };
+            return { seen: ctx.jobOutputs({ name: 'setup' }) };
           }),
         ],
       });
@@ -530,10 +529,30 @@ describe('job-executor', () => {
 
       expect(result.status).toBe('success');
       expect(result.jobs).toHaveLength(2);
-      // Single-step job: outputs flattened.
-      const deployStepOutputs = result.jobs[1].steps[0].outputs as any;
-      expect(deployStepOutputs.deployedEnv).toBe('staging');
-      expect(deployStepOutputs.deployedVersion).toBe('3.0.0');
+      const deployStepOutputs = result.jobs[1].steps[0].outputs as { seen: unknown };
+      // fails-when: the local runner flattens a single-step job, so the
+      // downstream reads `{ env, version }` while a real agent reads them under `step-1`
+      expect(deployStepOutputs.seen).toEqual({ 'step-1': { env: 'staging', version: '3.0.0' } });
+    });
+
+    it('keys a single named step’s cross-job outputs under its name', async () => {
+      // breaks-if-wrong: a one-step `steps:` job keeps its step-name key too
+      const emit = step('emit', { run: async () => ({ env: 'qa' }) });
+      const setupJob = job('setup', { runsOn: 'kici:os:linux', steps: [emit] });
+      const deployJob = job('deploy', {
+        runsOn: 'kici:os:linux',
+        needs: [setupJob],
+        steps: [step('deploy', async () => ({ env: setupJob.result.emit.env }))],
+      });
+
+      const result = await executeWorkflow(
+        workflow('test', { jobs: [setupJob, deployJob] }),
+        mockEvent,
+        TEST_REPO_ROOT,
+      );
+
+      expect(result.status).toBe('success');
+      expect((result.jobs[1].steps[0].outputs as { env: string }).env).toBe('qa');
     });
 
     it('should support jobRef.result proxy for cross-job chaining', async () => {
@@ -549,7 +568,7 @@ describe('job-executor', () => {
         needs: [setupJob],
         steps: [
           step('deploy', async () => {
-            const env = setupJob.result.env;
+            const env = setupJob.result['step-1'].env;
             return { targetEnv: env };
           }),
         ],

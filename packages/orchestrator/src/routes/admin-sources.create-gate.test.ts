@@ -26,24 +26,12 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createSourceRoutes } from './admin-sources.js';
-import type { SourceStore } from '../sources/source-store.js';
 import * as sourceValidator from '../sources/source-validator.js';
+import { createMockSourceStore } from './admin-sources.test-helpers.js';
 
 vi.mock('../sources/source-validator.js', () => ({
   validateGitHubSource: vi.fn(),
 }));
-
-function createMockSourceStore(overrides?: Partial<SourceStore>): SourceStore {
-  return {
-    addSource: vi.fn(),
-    listSources: vi.fn().mockResolvedValue([]),
-    getSource: vi.fn().mockResolvedValue(null),
-    getSourceWithSecrets: vi.fn().mockResolvedValue(null),
-    updateSource: vi.fn(),
-    removeSource: vi.fn(),
-    ...overrides,
-  } as unknown as SourceStore;
-}
 
 describe('source-create gate invariants', () => {
   beforeEach(() => {

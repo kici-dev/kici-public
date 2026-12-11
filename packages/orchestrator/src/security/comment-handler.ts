@@ -12,6 +12,7 @@ import type { HeldRunStore, ReleaseSignal } from '../contexts/held-runs.js';
 import type { Database, HeldRun } from '../db/types.js';
 import { HoldScope, TriggerSource } from '@kici-dev/engine';
 import { routeRelease } from '../approvals/resume-router.js';
+import { jobHoldRejectedReason } from '../approvals/apply-decision.js';
 import { findIdentityLink, type IdentityLink, type PermissionLevel } from './identity-link.js';
 import {
   settleSecurityCheckForOutcome,
@@ -106,6 +107,11 @@ export interface HandleApprovalCommentParams {
    * resolving.
    */
   onWorkflowReject?: (hold: HeldRun, reason: string) => Promise<boolean>;
+  /**
+   * Fail the job of a job-scoped hold that was just rejected, as its expiry
+   * would. Without it the run waits forever on a job no hold can release.
+   */
+  onJobReject?: (hold: HeldRun, failureReason: string) => Promise<void>;
 }
 
 interface HandleApprovalResult {
@@ -261,7 +267,7 @@ export async function handleApprovalComment(
         // Approving must RUN the gated work, not merely mark it approved.
         // `approveByQueueType` has already moved the row to `approved`, which is
         // what lets a job-scoped resume past `dispatchReadyJob`'s
-        // `hasPendingHold` gate; a workflow-scoped resume reads the stored
+        // `blockingHoldStatus` gate; a workflow-scoped resume reads the stored
         // dispatch context and not the hold row at all. A resume failure is
         // logged and does not abort the remaining holds — the approval itself
         // has landed either way.
@@ -280,48 +286,7 @@ export async function handleApprovalComment(
           });
         }
       } else {
-        const rejectReason = `Rejected by ${commenterUsername} via ${REJECT_COMMAND}`;
-        await heldRunStore.reject(orgId, hold.id, rejectReason);
-        logger.info('Security hold rejected', {
-          heldRunId: hold.id,
-          runId: hold.run_id,
-          rejectedBy: commenterUsername,
-        });
-        // A workflow-scoped hold owns a stored dispatch context and a live
-        // `held` run row. Rejecting only the hold row would leave both behind:
-        // the run stays alive forever and the context is never replayed nor
-        // dropped. Mirrors the dashboard applier's own workflow-reject arm.
-        let securityCheckWritten = false;
-        if (hold.hold_scope === HoldScope.enum.workflow && params.onWorkflowReject) {
-          await params
-            .onWorkflowReject(hold, rejectReason)
-            .then((posted) => {
-              securityCheckWritten = posted;
-            })
-            .catch((err) => {
-              logger.error('Failed to cancel a held run after its security hold was rejected', {
-                heldRunId: hold.id,
-                runId: hold.run_id,
-                error: toErrorMessage(err),
-              });
-            });
-        }
-        // The handler it was delegated to completes that hold's security check
-        // as `cancelled`, under the same summary the `kici/…` checks of the run
-        // carry. Posting again would make two writers of one check run, the
-        // second overwriting the first's title, summary and conclusion with a
-        // different phrasing of the same event. A hold no write covered — no
-        // wiring, a failed call, or a job-scoped hold that has no delegate at
-        // all — is still this handler's to report, in that same phrasing.
-        if (!securityCheckWritten) {
-          await settleSecurityCheckForOutcome({
-            db: params.db,
-            resolvePoster: params.resolvePoster,
-            hold,
-            outcome: HoldOutcome.Rejected,
-            reason: rejectReason,
-          });
-        }
+        await rejectSecurityHold(params, hold);
       }
     } catch (err) {
       logger.error('Failed to process security hold', {
@@ -333,4 +298,90 @@ export async function handleApprovalComment(
   }
 
   return { handled: true };
+}
+
+/** Fail the job of a rejected job-scoped security hold. Never throws. */
+async function endRejectedJob(
+  params: HandleApprovalCommentParams,
+  hold: HeldRun,
+  rejectReason: string,
+): Promise<void> {
+  if (!params.onJobReject) {
+    // Production always wires the handler. The hold stays rejected, so the
+    // stale detector's stranded-job retry ends the job.
+    logger.error('No job-reject handler: the job of a rejected security hold was not ended', {
+      heldRunId: hold.id,
+      runId: hold.run_id,
+      jobId: hold.job_id,
+    });
+    return;
+  }
+  await params.onJobReject(hold, jobHoldRejectedReason(rejectReason)).catch((err) => {
+    logger.error('Failed to fail a job after its security hold was rejected', {
+      heldRunId: hold.id,
+      runId: hold.run_id,
+      jobId: hold.job_id,
+      error: toErrorMessage(err),
+    });
+  });
+}
+
+/**
+ * Reject one security hold, end the run or job it gates, and terminalize its
+ * `KiCI Security` check.
+ */
+async function rejectSecurityHold(
+  params: HandleApprovalCommentParams,
+  hold: HeldRun,
+): Promise<void> {
+  const rejectReason = `Rejected by ${params.commenterUsername} via ${REJECT_COMMAND}`;
+  await params.heldRunStore.reject(params.orgId, hold.id, rejectReason);
+  logger.info('Security hold rejected', {
+    heldRunId: hold.id,
+    runId: hold.run_id,
+    rejectedBy: params.commenterUsername,
+  });
+  // A workflow-scoped hold owns a stored dispatch context and a live
+  // `held` run row. Rejecting only the hold row would leave both behind:
+  // the run stays alive forever and the context is never replayed nor
+  // dropped. Mirrors the dashboard applier's own workflow-reject arm.
+  let securityCheckWritten = false;
+  if (hold.hold_scope === HoldScope.enum.workflow) {
+    if (params.onWorkflowReject) {
+      await params
+        .onWorkflowReject(hold, rejectReason)
+        .then((posted) => {
+          securityCheckWritten = posted;
+        })
+        .catch((err) => {
+          logger.error('Failed to cancel a held run after its security hold was rejected', {
+            heldRunId: hold.id,
+            runId: hold.run_id,
+            error: toErrorMessage(err),
+          });
+        });
+    }
+  } else if (hold.hold_scope !== HoldScope.enum.step) {
+    // A job-scoped hold ends its own job the way the dashboard applier's job
+    // arm and the stale detector's expiry do. Each rejected hold ends its job;
+    // the run finalizes once, when its last job ends.
+    await endRejectedJob(params, hold, rejectReason);
+  }
+  // The handler it was delegated to completes that hold's security check
+  // as `cancelled`, under the same summary the `kici/…` checks of the run
+  // carry. Posting again would make two writers of one check run, the
+  // second overwriting the first's title, summary and conclusion with a
+  // different phrasing of the same event. A hold no write covered — no
+  // wiring, a failed call, or a job-scoped hold, whose job failure never
+  // writes the security check — is still this handler's to report, in that
+  // same phrasing.
+  if (!securityCheckWritten) {
+    await settleSecurityCheckForOutcome({
+      db: params.db,
+      resolvePoster: params.resolvePoster,
+      hold,
+      outcome: HoldOutcome.Rejected,
+      reason: rejectReason,
+    });
+  }
 }

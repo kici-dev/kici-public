@@ -68,16 +68,21 @@ Useful flags:
 
 ## Automatic recovery
 
-**Startup disk-space guard.** Before opening its log and database handles, the
-orchestrator checks free space on the chroot volume. If it is below the
-threshold, it reaps Firecracker orphans inline and continues startup only if
-enough space was freed. If the reap cannot free enough, the orchestrator logs a
-single actionable line naming `kici-admin scaler reap-orphans` instead of
-crash-looping opaquely on a buffered write.
+**Startup disk-space guard.** When it loads the scaler config, before any
+backend starts, the orchestrator checks free space on the chroot volume of the
+first Firecracker scaler. If less than 1 GiB is free, it reaps Firecracker
+orphans inline and continues startup only if enough space was freed. If the reap
+cannot free enough, the orchestrator logs a single actionable line naming
+`kici-admin scaler reap-orphans` and exits, instead of crash-looping opaquely on
+a buffered write.
 
-This guard is the only recovery the orchestrator performs on its own, and it
-only runs at startup. A node that fills its disk between restarts stays full
-until something reaps it.
+**Orphan sweep.** While it runs, the Firecracker backend sweeps orphans at
+startup and again every 15 minutes. The sweep removes the chroots and TAP
+devices of dead VMs and the chroots that have no allocation record. See
+[Orphan cleanup on startup](./host-setup.md#orphan-cleanup-on-startup).
+
+Both run inside the orchestrator. A node whose orchestrator cannot start, or has
+stopped, stays full until something else reaps it.
 
 ## Recommended: a host timer as a backstop
 

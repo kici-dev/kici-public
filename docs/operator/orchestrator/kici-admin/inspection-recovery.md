@@ -210,7 +210,7 @@ fleet-bundle.zip
 Each remote node redacts its own config before sending, so secrets never leave their source node — the same posture as the local bundle. Extract the outer ZIP and drill into whichever node's nested ZIP you need.
 
 - `--list` enumerates the fleet (instance ids, roles, hostnames, connected agents) and exits without collecting anything. Add `--json` for machine-readable output to feed into scripts.
-- `--pick <selectors>` restricts collection to specific nodes. Selectors are comma-separated and match by exact instance/agent id, a hostname glob (`host-*`), or an agent label (`label:env=prod`). Unselected branches are never contacted. On a terminal, a bare `--pick` (no value) opens an interactive checkbox over the enumerated topology. With no `--pick` at all, every node is collected.
+- `--pick <selectors>` restricts collection to specific nodes. Selectors are comma-separated and match by exact instance/agent id, a hostname glob (`host-*`), or an agent label (`label:env=prod`). A selected orchestrator brings its agents and workers. The collector always includes its own `local/bundle.zip`. Unselected branches are never contacted. A pick that names no node of the fleet fails before collection starts. On a terminal, a bare `--pick` (no value) opens an interactive checkbox over the enumerated topology. With no `--pick` at all, every node is collected.
 - `--fleet-timeout <seconds>` sets the per-node deadline (default 60). A node that doesn't answer in time is recorded in `fleet-manifest.json` with status `timeout` and never blocks its siblings — a partial bundle is always returned.
 - `--log-window` propagates to every node so each one includes the same window of log history.
 

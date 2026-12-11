@@ -269,6 +269,97 @@ describe('generic webhook routes', () => {
     });
   });
 
+  describe('source gate', () => {
+    const gatedSource = {
+      id: 'src-gate',
+      customer_id: 'org-1',
+      name: 'gated',
+      routing_key: 'generic:org-1:src-gate',
+      enabled: true,
+      max_payload_bytes: 1048576,
+      rate_limit_rpm: 1000,
+      verification_method: 'none' as const,
+      verification_config: '{}',
+      event_type_header: 'x-event-type',
+      event_type_path: null,
+      idempotency_key_header: 'x-idem',
+      idempotency_key_path: null,
+      dedup_window_seconds: 300,
+      allowed_events: '["deploy"]',
+      strip_headers: '[]',
+    };
+
+    function gatedApp(seen: boolean, source: Record<string, unknown> = gatedSource) {
+      const onWebhook = vi.fn().mockResolvedValue(WebhookIngestOutcome.enum.queued);
+      const checkIdempotency = vi.fn().mockResolvedValue(seen);
+      const markIdempotency = vi.fn().mockResolvedValue(undefined);
+      const app = createGenericWebhookRoutes(
+        createMockDeps({
+          sourceManager: {
+            getByOrgAndName: vi.fn().mockResolvedValue(source),
+            getByRoutingKey: vi.fn().mockResolvedValue(source),
+            checkIdempotency,
+            markIdempotency,
+          } as any,
+          onWebhook,
+        }),
+      );
+      const post = (event: string, body = '{}') =>
+        app.request('http://localhost/webhook/org-1/generic/gated', {
+          method: 'POST',
+          body,
+          headers: { 'Content-Type': 'application/json', 'x-event-type': event, 'x-idem': 'k-1' },
+        });
+      return { post, onWebhook, checkIdempotency, markIdempotency };
+    }
+
+    // fails-when: the route stops applying allowed_events — the event is then queued.
+    it('answers 200 filtered for an event outside the allowed list', async () => {
+      const { post, onWebhook } = gatedApp(false);
+      const res = await post('release');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        accepted: true,
+        status: 'filtered',
+        reason: "Event 'release' not in allowed list",
+      });
+      expect(onWebhook).not.toHaveBeenCalled();
+    });
+
+    // fails-when: the route stops checking the source's dedup window.
+    it('answers 200 duplicate for a key seen inside the dedup window', async () => {
+      const { post, onWebhook, checkIdempotency } = gatedApp(true);
+      const res = await post('deploy');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ accepted: true, duplicate: true });
+      expect(checkIdempotency).toHaveBeenCalledWith('src-gate', 'k-1');
+      expect(onWebhook).not.toHaveBeenCalled();
+    });
+
+    // fails-when: the route parses the body before it checks the dedup window —
+    // a redelivery whose body the source cannot parse then answers 400.
+    it('answers 200 duplicate for a seen key before it parses the body', async () => {
+      const local = { ...gatedSource, provider_type: 'local' };
+      const { post, onWebhook } = gatedApp(true, local);
+      const res = await post('push', 'not json');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ accepted: true, duplicate: true });
+      expect(onWebhook).not.toHaveBeenCalled();
+      // breaks-if-wrong: a new key with the same body still answers 400.
+      const fresh = gatedApp(false, local);
+      expect((await fresh.post('push', 'not json')).status).toBe(400);
+    });
+
+    // breaks-if-wrong: an allowed event with a new key is queued and marked.
+    it('queues an allowed event with a new key and marks the key', async () => {
+      const { post, onWebhook, markIdempotency } = gatedApp(false);
+      const res = await post('deploy');
+      expect(res.status).toBe(202);
+      expect(onWebhook).toHaveBeenCalledOnce();
+      expect(markIdempotency).toHaveBeenCalledWith('src-gate', 'k-1');
+    });
+  });
+
   describe('local provider routing', () => {
     function makeLocalSource(): any {
       return {

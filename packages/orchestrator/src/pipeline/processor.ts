@@ -226,7 +226,6 @@ export async function storePendingJobContext(
   jobName: string,
   ctx: PendingJobContext,
 ): Promise<void> {
-  pendingJobContexts.set(`${runId}:${jobName}`, ctx);
   if (db) {
     const invokeConfig = ctx.invoke ? JSON.stringify(ctx.invoke) : null;
     const contextResolution = ctx.contextResolution ? JSON.stringify(ctx.contextResolution) : null;
@@ -251,15 +250,18 @@ export async function storePendingJobContext(
       )
       .execute();
   }
+  pendingJobContexts.set(`${runId}:${jobName}`, ctx);
 }
 
 /**
- * Consume a pending dispatch context from memory and the DB; undefined when none
- * is stored (e.g. the job already dispatched).
+ * Claim a pending dispatch context; undefined when none is stored or another
+ * caller already claimed it. The caller that gets a context owns the job's next
+ * step: dispatch it, skip it, or fail it.
  *
- * Cluster correctness: `onJobReady` fires on whichever peer tracked the upstream's
- * completion, which for a rerouted upstream is not the ingesting peer, so its Map
- * is empty. The atomic `DELETE ... RETURNING` fallback lets exactly one peer claim it.
+ * With a DB, the atomic `DELETE ... RETURNING` is the claim and the in-memory Map
+ * is only a cache. Every peer loads all rows at startup, and `onJobReady` fires on
+ * whichever peer tracked the upstream's completion, so a Map hit proves nothing:
+ * two peers, or a release and a rejection on one peer, can both hold the entry.
  * @internal Exported for testing
  */
 export async function consumePendingJobContext(
@@ -269,19 +271,8 @@ export async function consumePendingJobContext(
 ): Promise<PendingJobContext | undefined> {
   const key = `${runId}:${jobName}`;
   const memCtx = pendingJobContexts.get(key);
-  if (memCtx) {
-    pendingJobContexts.delete(key);
-    if (db) {
-      await db
-        .deleteFrom('pending_job_contexts')
-        .where('run_id', '=', runId)
-        .where('job_name', '=', jobName)
-        .execute();
-    }
-    return memCtx;
-  }
-
-  if (!db) return undefined;
+  pendingJobContexts.delete(key);
+  if (!db) return memCtx;
 
   const claimed = await db
     .deleteFrom('pending_job_contexts')
@@ -297,6 +288,7 @@ export async function consumePendingJobContext(
     .execute();
 
   if (claimed.length === 0) return undefined;
+  if (memCtx) return memCtx;
 
   const row = claimed[0];
   return {
@@ -1015,22 +1007,38 @@ function triggerHasPathFilters(trigger: LockTrigger): boolean {
 // `./processor.js` stays the canonical module path for callers (server.ts, app.ts) and tests.
 export { processWebhook } from './process-webhook.js';
 
-/** How many times {@link hasPendingHold} reads before it gives up and refuses. */
-export const PENDING_HOLD_READ_ATTEMPTS = 3;
-/** Backoff between {@link hasPendingHold} attempts, multiplied by the attempt number. */
-export const PENDING_HOLD_RETRY_BASE_MS = 25;
+/** How many times {@link blockingHoldStatus} reads before it gives up and refuses. */
+export const HOLD_GATE_READ_ATTEMPTS = 3;
+/** Backoff between {@link blockingHoldStatus} attempts, multiplied by the attempt number. */
+export const HOLD_GATE_RETRY_BASE_MS = 25;
 
 /**
- * Is there a still-pending hold for this (run, job)?
+ * Hold statuses that keep a job from dispatching. A pending hold waits for its
+ * decision. A rejected or expired hold ends its job through `endHeldJob`, and
+ * that path claims the pending context only after the row has left `pending`,
+ * so a dispatch in that window must not claim it first.
+ */
+const DISPATCH_BLOCKING_HOLD_STATUSES: readonly HeldRunStatus[] = [
+  HeldRunStatus.Pending,
+  HeldRunStatus.Rejected,
+  HeldRunStatus.Expired,
+];
+
+/**
+ * The status of a hold that keeps this (run, job) from dispatching, or
+ * undefined when nothing gates it.
  *
  * `held_runs.job_id` carries the expanded job NAME for job-scoped holds, the
- * pending dispatch context's key. A missing row or non-pending status means
- * nothing gates the job.
+ * pending dispatch context's key. Only an `approved` or `released` row lets the
+ * job through. A `rejected` or `expired` row blocks every later hold row of the
+ * same (run, job) too. No later row can exist: such a decision ends the job, and
+ * this gate refuses before the concurrency re-gate writes a new row.
  *
- * **Fails CLOSED** on a genuine read failure: the job is treated as held. This is
- * the enforcement point for a job carrying two holds (reviewer and security rows,
- * written together, BOTH must leave `pending`); answering `false` on error would
- * dispatch with neither released, bypassing approval unrecoverably.
+ * **Fails CLOSED** on a genuine read failure: the job is treated as held
+ * (`pending`). This is the enforcement point for a job carrying two holds
+ * (reviewer and security rows, written together, BOTH must leave `pending`);
+ * answering "free" on error would dispatch with neither released, bypassing
+ * approval unrecoverably.
  *
  * A refusal only delays: the context is not consumed (the check precedes the
  * consume), every release path re-drives `dispatchReadyJob`, and the
@@ -1038,17 +1046,17 @@ export const PENDING_HOLD_RETRY_BASE_MS = 25;
  * non-terminal run.
  *
  * Transient errors (deadlock, statement timeout, lost connection) must not park a
- * job until restart, so the read is tried {@link PENDING_HOLD_READ_ATTEMPTS} times
+ * job until restart, so the read is tried {@link HOLD_GATE_READ_ATTEMPTS} times
  * with a short linear backoff first.
  */
-export async function hasPendingHold(
+export async function blockingHoldStatus(
   db: Kysely<Database>,
   runId: string,
   jobName: string,
   opts: { attempts?: number; retryBaseMs?: number } = {},
-): Promise<boolean> {
-  const attempts = opts.attempts ?? PENDING_HOLD_READ_ATTEMPTS;
-  const retryBaseMs = opts.retryBaseMs ?? PENDING_HOLD_RETRY_BASE_MS;
+): Promise<HeldRunStatus | undefined> {
+  const attempts = opts.attempts ?? HOLD_GATE_READ_ATTEMPTS;
+  const retryBaseMs = opts.retryBaseMs ?? HOLD_GATE_RETRY_BASE_MS;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       const row = await db
@@ -1056,12 +1064,12 @@ export async function hasPendingHold(
         .select('status')
         .where('run_id', '=', runId)
         .where('job_id', '=', jobName)
-        .where('status', '=', HeldRunStatus.Pending)
+        .where('status', 'in', DISPATCH_BLOCKING_HOLD_STATUSES)
         .executeTakeFirst();
-      return !!row;
+      return row ? (row.status as HeldRunStatus) : undefined;
     } catch (err) {
       const lastAttempt = attempt === attempts;
-      logger.error('Failed to check for a pending hold before dispatching a ready job', {
+      logger.error('Failed to check for a blocking hold before dispatching a ready job', {
         runId,
         jobName,
         attempt,
@@ -1070,15 +1078,15 @@ export async function hasPendingHold(
         outcome: lastAttempt ? 'refusing dispatch (fail closed)' : 'retrying',
         error: toErrorMessage(err),
       });
-      if (lastAttempt) return true;
+      if (lastAttempt) return HeldRunStatus.Pending;
       await new Promise((resolve) => setTimeout(resolve, retryBaseMs * attempt));
     }
   }
   // Unreachable; keeps fail-closed the only exit.
-  return true;
+  return HeldRunStatus.Pending;
 }
 
-/** Read attempts for the needs verdict, mirroring {@link PENDING_HOLD_READ_ATTEMPTS}. */
+/** Read attempts for the needs verdict, mirroring {@link HOLD_GATE_READ_ATTEMPTS}. */
 export const NEEDS_READ_ATTEMPTS = 3;
 /** Linear backoff base between needs-verdict read attempts. */
 export const NEEDS_RETRY_BASE_MS = 25;
@@ -1086,7 +1094,7 @@ export const NEEDS_RETRY_BASE_MS = 25;
 /**
  * Are a job's `needs` upstreams satisfied? For the dispatch guard.
  *
- * Fails CLOSED like {@link hasPendingHold}: `{ satisfied: false }` reads as
+ * Fails CLOSED like {@link blockingHoldStatus}: `{ satisfied: false }` reads as
  * "upstream still pending", the recoverable branch (the start-up recovery loop
  * re-fires ready jobs; the stale-run expiry sweep is the backstop).
  *
@@ -1168,7 +1176,7 @@ async function resolveTrackedJobId(
  *
  * Reads only. The scheduler owns the `needs_satisfied` claim; see the warning on
  * `recomputeNeedsSatisfied` about handing claims back. Runs BEFORE the consume,
- * like {@link hasPendingHold}, so a refusal never strands the job.
+ * like {@link blockingHoldStatus}, so a refusal never strands the job.
  */
 async function applyNeedsGate(
   db: Kysely<Database>,
@@ -1207,7 +1215,13 @@ async function applyNeedsGate(
       });
       return 'stop';
     }
-    await consumePendingJobContext(db, runId, jobName);
+    if (!(await consumePendingJobContext(db, runId, jobName))) {
+      logger.info('Ready job to skip was claimed by another caller — leaving it to that caller', {
+        runId,
+        jobName,
+      });
+      return 'stop';
+    }
     // The tracker persists `error` (not `reason`) to `error_message`, for the dashboard.
     await executionTracker.onJobStatus(
       runId,
@@ -1304,12 +1318,12 @@ export async function resolveRunConcurrency(
  * Pre-dispatch concurrency re-gate for {@link dispatchReadyJob}.
  *
  * The context protection pipeline runs once, at dispatch-pass time, and only its
- * CONCURRENCY gate is time-varying (approval is {@link hasPendingHold}'s). Without
+ * CONCURRENCY gate is time-varying (approval is {@link blockingHoldStatus}'s). Without
  * this, a job released after its `needs` or a hold would run over its group's limit.
  *
  * Only {@link evaluateConcurrencyGate} runs: the whole pipeline would re-litigate
  * branch/trust/reviewer decisions and could re-derive the approval hold
- * `hasPendingHold` respects.
+ * `blockingHoldStatus` respects.
  *
  * Re-holding a just-released job is CORRECT, not a ping-pong: another job can
  * retake the freed slot first, and the stale detector's sweep releases the queued
@@ -1470,11 +1484,14 @@ export async function dispatchReadyJob(
   // approval.
   //
   // Checked BEFORE the consume, so a refusal never strands the job. Release paths
-  // flip the row out of `pending` first, so a legitimate resume passes.
-  if (db && (await hasPendingHold(db, runId, jobName))) {
-    logger.info('Ready job is held for approval — leaving it for the release path', {
+  // flip the row to `approved` or `released` first, so a legitimate resume passes.
+  // A rejected or expired hold leaves the job to `endHeldJob`.
+  const holdStatus = db ? await blockingHoldStatus(db, runId, jobName) : undefined;
+  if (holdStatus) {
+    logger.info('Ready job is gated by a hold — leaving it to that hold', {
       runId,
       jobName,
+      holdStatus,
     });
     return;
   }

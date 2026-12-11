@@ -134,7 +134,15 @@ you cannot point one at a secret. Pass a secret to a step instead.
 
 A Dockerfile build runs your `RUN` commands on the agent host, **outside** the
 sandbox that contains your job's steps. So KiCI refuses one on an untrusted
-ref — a fork pull request, or a contributor whose access it cannot confirm.
+ref. These refs are untrusted:
+
+- A pull request from a fork.
+- A pull request from a source other than a GitHub App. Such a source cannot
+  reliably tell a fork from a branch of the repository, so KiCI trusts none of its pull
+  requests.
+- Any other run that resolves no
+  [trust tier](events.md#trust-tiers-on-internal-triggers), for example a
+  cross-source delivery.
 
 Your operator allows it per organization:
 
@@ -142,8 +150,13 @@ Your operator allows it per organization:
 kici-admin org-settings allow-untrusted-dockerfile-builds true --org <org>
 ```
 
-A trusted ref — a push to your default branch, or a pull request from a
-contributor with write access — builds without that setting.
+A trusted ref builds without that setting. These refs are trusted:
+
+- A push to any branch of the repository.
+- A pull request from a branch of the same repository, on a GitHub App source.
+- On a source other than a GitHub App, any event that is not a pull request.
+  The source's verification secret is the trust boundary. For a local source,
+  the repository on disk is the trust boundary.
 
 A schedule fire and the [auto-scaler's](workflows/autoscaling-workflows.md)
 `kici.scaler.scale-up` / `kici.scaler.scale-down` events are trusted refs. No run

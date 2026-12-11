@@ -959,8 +959,8 @@ export function createApp(deps: AppDependencies) {
             stream: msg.stream,
           }),
         ...(deps.logWriter && {
-          trackLogChunk: (runId: string, pending: Promise<unknown>) =>
-            deps.logWriter!.trackPending(runId, pending),
+          trackLogChunk: (runId: string, jobId: string, pending: Promise<unknown>) =>
+            deps.logWriter!.trackPending(runId, jobId, pending),
         }),
         onStepStatus: (_agentId, msg) => {
           stepsTotal.add(1, { status: msg.state });

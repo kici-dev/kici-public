@@ -7,6 +7,7 @@ import { normalizeRunsOnToMatchers } from '@kici-dev/engine/labels/compile';
 import {
   parseInputPairs,
   coerceDispatchInputs,
+  TestTriggerStatus,
   type HostTargetSelector,
   type InputsDescriptorMap,
 } from '@kici-dev/engine';
@@ -857,7 +858,7 @@ async function runSingleFixture(
       acceptsMultipleRuns: true,
     });
 
-    if (triggerResult.status === 'rejected') {
+    if (triggerResult.status === TestTriggerStatus.enum.rejected) {
       if (!options.quiet) {
         logger.info(pc.red(`Rejected: ${triggerResult.reason ?? 'unknown reason'}`));
       }
@@ -1023,7 +1024,7 @@ async function runDirectWorkflow(
       ...(await overlayTriggerFields(overlay, uploaded, workflowName, options)),
     });
 
-    if (triggerResult.status === 'rejected') {
+    if (triggerResult.status === TestTriggerStatus.enum.rejected) {
       logger.error(pc.red(`Rejected: ${triggerResult.reason ?? 'unknown reason'}`));
       return finishDirectRun(
         withOverlay({

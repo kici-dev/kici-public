@@ -31,7 +31,12 @@ import type { ScalerManager } from '../scaler/manager.js';
 import type { Dispatcher } from '../agent/dispatcher.js';
 import type { AgentRegistry } from '../agent/registry.js';
 import { createLogger, toErrorMessage } from '@kici-dev/shared';
-import { CheckRunConclusion, ExecutionJobStatus, HoldScope } from '@kici-dev/engine';
+import {
+  CheckRunConclusion,
+  ExecutionJobStatus,
+  HoldScope,
+  StepApprovalOutcome,
+} from '@kici-dev/engine';
 import { deletePendingWorkflowContext } from '../pipeline/pending-workflow-context.js';
 import { completeUndispatchedHoldChecks } from '../pipeline/undispatched-hold-checks.js';
 import {
@@ -46,6 +51,7 @@ import {
   setStaleRunsCurrent,
 } from '../metrics/prometheus.js';
 import type { HeldRunStore, ReleaseSignal } from '../contexts/held-runs.js';
+import type { HeldRun } from '../db/types.js';
 import type { StepApprovalBridge } from '../approvals/step-approval-bridge.js';
 import type { AccessLogWriter } from '../audit/access-log.js';
 import { DispatchQueueStatus } from '../queue/job-queue.js';
@@ -86,8 +92,18 @@ export interface StaleRunDetectorDeps {
   heldRunStore?: HeldRunStore;
   /** Notified when a step-scoped hold expires, so the waiting agent fails the step. */
   stepApprovalBridge?: StepApprovalBridge;
-  /** Fails a whole run when a job/workflow-scoped approval hold expires. */
+  /** Fails a whole run when a workflow-scoped approval hold expires. */
   failRun?: (runId: string, reason: string) => Promise<void>;
+  /**
+   * Fails the gated job when a job-scoped approval hold expires (`endHeldJob`);
+   * its siblings run on and the run finalizes when its last job ends.
+   */
+  endHeldJob?: (hold: HeldRun, reason: string) => Promise<void>;
+  /**
+   * Retries the ending of jobs that rejected or expired job-scoped holds left
+   * stranded (`createStrandedHeldJobSweep`). If not set, the retry is skipped.
+   */
+  endStrandedHeldJobs?: () => Promise<number>;
   /**
    * Resumes a workflow whose install-gate wait-timer hold has elapsed, via the same
    * `resumeWorkflow` path as reviewer approvals. If not set, wait-timer workflow holds
@@ -134,6 +150,8 @@ export class StaleRunDetector {
   private readonly heldRunStore?: HeldRunStore;
   private readonly stepApprovalBridge?: StepApprovalBridge;
   private readonly failRun?: (runId: string, reason: string) => Promise<void>;
+  private readonly endHeldJob?: StaleRunDetectorDeps['endHeldJob'];
+  private readonly endStrandedHeldJobs?: StaleRunDetectorDeps['endStrandedHeldJobs'];
   private readonly onWorkflowRelease?: (signal: ReleaseSignal) => Promise<void>;
   private readonly onJobRelease?: (signal: ReleaseSignal) => Promise<void>;
   private readonly matchContext?: StaleRunDetectorDeps['matchContext'];
@@ -158,6 +176,8 @@ export class StaleRunDetector {
     this.heldRunStore = deps.heldRunStore;
     this.stepApprovalBridge = deps.stepApprovalBridge;
     this.failRun = deps.failRun;
+    this.endHeldJob = deps.endHeldJob;
+    this.endStrandedHeldJobs = deps.endStrandedHeldJobs;
     this.onWorkflowRelease = deps.onWorkflowRelease;
     this.onJobRelease = deps.onJobRelease;
     this.matchContext = deps.matchContext;
@@ -256,27 +276,36 @@ export class StaleRunDetector {
   }
 
   /**
-   * Routes each overdue approval hold by scope BEFORE the bulk `expireOverdue()` flip:
-   * step-scoped holds notify the waiting agent (which fails the step), job/workflow-scoped
-   * holds fail the whole run.
+   * Expires every overdue approval hold, then routes each hold the flip claimed by scope:
+   * step-scoped holds notify the waiting agent (which fails the step), job-scoped holds
+   * fail the gated job, and workflow-scoped holds fail the whole run.
    *
-   * Every overdue id is excluded from the security check's contention query for the whole
-   * loop: until `expireOverdue()` runs each is still `pending`, so a commit whose two holds
-   * both expired would see each refuse on account of the other and leave the check pending
-   * forever. Settled commits are tracked so one sweep writes each shared check once.
+   * The flip comes first, so a hold a reviewer decided in the meantime is not expired
+   * over that decision. It also takes the whole batch out of the security check's
+   * contention query, so two expired holds on one commit do not each refuse on account of
+   * the other. Settled commits are tracked so one sweep writes each shared check once.
    */
   private async expireOverdueHolds(): Promise<void> {
     if (!this.heldRunStore) return;
     try {
-      const overdue = await this.heldRunStore.listOverdue();
-      const expiringHoldIds = overdue.map((h) => h.id);
+      const expired = await this.heldRunStore.expireOverdue();
+      if (expired.length > 0) {
+        logger.info('Expired overdue held runs', { expiredCount: expired.length });
+      }
       const settledCommits = new Set<string>();
-      for (const hold of overdue) {
+      for (const hold of expired) {
         try {
-          if (hold.hold_scope === 'step') {
-            this.stepApprovalBridge?.resolve(hold.id, 'expired');
-          } else if (this.failRun) {
-            await this.failRun(hold.run_id, `Approval expired for ${hold.hold_scope} hold`);
+          if (hold.hold_scope === HoldScope.enum.step) {
+            this.stepApprovalBridge?.resolve(hold.id, StepApprovalOutcome.enum.expired);
+          } else if (hold.hold_scope === HoldScope.enum.workflow) {
+            await this.failRun?.(
+              hold.run_id,
+              `Approval expired for ${HoldScope.enum.workflow} hold`,
+            );
+          } else {
+            // The job fails through the job-status path, so the run's checks complete
+            // when it finalizes.
+            await this.endHeldJob?.(hold, `Approval expired for ${HoldScope.enum.job} hold`);
           }
           // Only a release or rejection consumes a workflow-scoped hold's stored dispatch
           // context, so expiry drops it here — otherwise every unapproved fork PR leaves
@@ -301,15 +330,14 @@ export class StaleRunDetector {
             await deletePendingWorkflowContext(this.db, hold.run_id);
           }
           // Nothing above completes a pending `KiCI Security` check the hold posted:
-          // `failRun` writes rows, not check runs, and a job-scoped hold never reaches the
-          // workflow branch. Settle at EVERY scope — an install-gate hold posted no such
+          // `failRun` writes rows, not check runs, and a job's failure completes only the
+          // run's `kici/` checks. Settle at EVERY scope — an install-gate hold posted no such
           // check and the settler declines for it rather than fabricating one.
           const settled = await settleSecurityCheckForOutcome({
             db: this.db,
             resolvePoster: this.resolveCheckStatusPoster,
             hold,
             outcome: HoldOutcome.Expired,
-            excludeHoldIds: expiringHoldIds,
             skipCommits: settledCommits,
           });
           if (settled.commit && settled.posted) settledCommits.add(settled.commit);
@@ -343,12 +371,18 @@ export class StaleRunDetector {
           });
         }
       }
-      const expiredCount = await this.heldRunStore.expireOverdue();
-      if (expiredCount > 0) {
-        logger.info('Expired overdue held runs', { expiredCount });
-      }
     } catch (err) {
       logger.error('Error expiring held runs', { error: toErrorMessage(err) });
+    }
+  }
+
+  /** Never throws: a failed retry must not stop the rest of the scan. */
+  private async retryStrandedHeldJobs(): Promise<void> {
+    if (!this.endStrandedHeldJobs) return;
+    try {
+      await this.endStrandedHeldJobs();
+    } catch (err) {
+      logger.error('Error ending stranded held jobs', { error: toErrorMessage(err) });
     }
   }
 
@@ -471,6 +505,9 @@ export class StaleRunDetector {
         await this.releaseFreedConcurrencyHolds();
         await this.expireOverdueHolds();
       }
+
+      // Post-scan H: end the jobs rejected or expired holds left stranded.
+      await this.retryStrandedHeldJobs();
 
       setStaleRunsCurrent(staleCount);
 

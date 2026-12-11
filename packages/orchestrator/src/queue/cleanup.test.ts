@@ -85,17 +85,15 @@ function createMockExtras() {
     table === 'execution_runs' ? runUpdateChain : jobUpdateChain,
   );
 
+  // Every SELECT answers from `selectExecuteTakeFirst`, whatever its filters.
+  const selectChain: Record<string, unknown> = {
+    select: () => selectChain,
+    where: () => selectChain,
+    executeTakeFirst: selectExecuteTakeFirst,
+  };
   const db = {
     updateTable,
-    selectFrom: vi.fn().mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        where: vi.fn().mockReturnValue({
-          where: vi.fn().mockReturnValue({
-            executeTakeFirst: selectExecuteTakeFirst,
-          }),
-        }),
-      }),
-    }),
+    selectFrom: vi.fn().mockReturnValue(selectChain),
   } as unknown as Kysely<Database>;
 
   const getExecutionContext = vi.fn().mockReturnValue({
@@ -111,7 +109,7 @@ function createMockExtras() {
     updateInMemoryJob: vi.fn(),
     forwardJobTerminalStatus: vi.fn(),
     emitInfraEvent: vi.fn(),
-    completeRunIfAllJobsTerminal: vi.fn().mockResolvedValue(undefined),
+    completeRunUnlessRegistering: vi.fn().mockResolvedValue(undefined),
     getExecutionContext,
   } as unknown as ExecutionTracker;
 
@@ -207,7 +205,7 @@ describe('runCleanup', () => {
       'orchestrator.job.queue_expired',
       expect.objectContaining({ jobId: 'j-1' }),
     );
-    expect(executionTracker.completeRunIfAllJobsTerminal).toHaveBeenCalledWith('run-1');
+    expect(executionTracker.completeRunUnlessRegistering).toHaveBeenCalledWith('run-1');
   });
 
   it('deduplicates run completion checks across jobs in the same run', async () => {
@@ -224,8 +222,8 @@ describe('runCleanup', () => {
     // Should forward for both jobs
     expect(executionTracker.forwardJobTerminalStatus).toHaveBeenCalledTimes(2);
     // But only check run completion once (dedup by runId)
-    expect(executionTracker.completeRunIfAllJobsTerminal).toHaveBeenCalledTimes(1);
-    expect(executionTracker.completeRunIfAllJobsTerminal).toHaveBeenCalledWith('run-1');
+    expect(executionTracker.completeRunUnlessRegistering).toHaveBeenCalledTimes(1);
+    expect(executionTracker.completeRunUnlessRegistering).toHaveBeenCalledWith('run-1');
   });
 
   it('skips forwarding when execution_jobs update affects 0 rows', async () => {
@@ -233,13 +231,13 @@ describe('runCleanup', () => {
     const dedup = createMockDedup(0);
     const queue = createMockQueue(expired);
     const extras = createMockExtras();
-    // No rows updated: the job is already terminal or not in execution_jobs.
+    // No rows updated and the job has a row: it is already terminal.
     extras._mocks.updateExecuteTakeFirst.mockResolvedValue({ numUpdatedRows: 0n });
 
     await runCleanup(dedup, queue, { db: extras.db, executionTracker: extras.executionTracker });
 
     expect(extras.executionTracker.forwardJobTerminalStatus).not.toHaveBeenCalled();
-    expect(extras.executionTracker.completeRunIfAllJobsTerminal).not.toHaveBeenCalled();
+    expect(extras.executionTracker.completeRunUnlessRegistering).not.toHaveBeenCalled();
   });
 
   it('continues processing other jobs when one fails', async () => {

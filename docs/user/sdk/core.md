@@ -90,7 +90,7 @@ function job(options: JobOptions): Job;
 | `options.onFailure`            | `HookInput`                                                                      | no                    | Hook that runs when the job fails                                                                                                                                                                                                                                                 |
 | `options.beforeStep`           | `HookInput`                                                                      | no                    | Hook that runs before each step                                                                                                                                                                                                                                                   |
 | `options.afterStep`            | `HookInput`                                                                      | no                    | Hook that runs after each step                                                                                                                                                                                                                                                    |
-| `options.gracePeriod`          | `number`                                                                         | no                    | Seconds before SIGKILL after SIGTERM during cancellation -- see [Hooks](../hooks.md#hook-timeout).                                                                                                                                                                                |
+| `options.gracePeriod`          | `number`                                                                         | no                    | Seconds a graceful cancel waits for the step to stop and the cancel hooks to run, before the agent kills the job. Capped at 30 -- see [Hooks](../hooks.md#the-grace-period-of-a-cancel).                                                                                          |
 | `options.timeout`              | `number`                                                                         | no                    | Total job wall-clock timeout in milliseconds (init + all steps + hooks). On breach the job is aborted and reported timed out. See [Timeouts](#timeouts).                                                                                                                          |
 | `options.resources`            | `ResourceRequest`                                                                | no                    | Per-job CPU / memory request and limit. See [Per-job resources](#per-job-resources) below.                                                                                                                                                                                        |
 | `options.init`                 | `InitConfig`                                                                     | no                    | Per-job initialization run after clone, before steps -- provisions a toolchain. A generic config, a typed preset (`'mise'` / `{ mise }`), `'auto'`, or `false`. See [Per-job init](#per-job-init) below.                                                                          |
@@ -644,7 +644,7 @@ const deploy = job('deploy', {
 });
 ```
 
-The `run` function is stored as the job's only step with an auto-generated name (`step-1`). `run` and `steps` are mutually exclusive -- providing both throws an error.
+The `run` function is stored as the job's only step with an auto-generated name (`step-1`). Its outputs are keyed under that name, as for any other step: a downstream job reads `deploy.result['step-1'].url`. The flat read `deploy.result.url` still compiles, but it is deprecated and its value is always `undefined` at runtime (see [Deprecations](../deprecations.md)). `run` and `steps` are mutually exclusive -- providing both throws an error.
 
 ### Timeouts
 
@@ -806,8 +806,8 @@ const deploy = job('deploy', {
       // `.version` or `.compile` is a compile error.
       const version = build.result.compile.version;
 
-      // Single-step job (run shorthand): jobRef.result.field — typed `string`.
-      const env = setup.result.env;
+      // Run shorthand job: its only step is `step-1` — typed `string`.
+      const env = setup.result['step-1'].env;
 
       // Explicit context method — typed to the job's output shape for a Job ref.
       const buildOutputs = ctx.jobOutputs(build);
@@ -823,8 +823,9 @@ step is a compile error, the same guarantee you get within a job. Two authoring
 rules unlock it:
 
 - **Name your steps and use the options form** — `step('name', { run })` carries
-  the return type into `jobRef.result.name.field` (nested by step name for
-  multi-step jobs; flat `jobRef.result.field` for the `run:` shorthand). A bare
+  the return type into `jobRef.result.name.field`. The `run:` shorthand types
+  its return under its only step, `jobRef.result['step-1'].field`. Its flat
+  read `jobRef.result.field` is deprecated and always `undefined`. A bare
   `step('name', fn)` or an id-less `step(fn)` is a void step and contributes no
   typed key.
 - **Pass references, not strings** — reading `buildJob.result.…` on the job
@@ -835,19 +836,19 @@ rules unlock it:
   (`Record<string, unknown>`).
 
 For a dynamically-shaped job whose outputs the inference can't reproduce, supply
-the shape explicitly: `job<{ url: string }>('deploy', { … })`. A **matrix** or
+the shape explicitly, keyed by step name: `job<{ publish: { url: string } }>('deploy', { … })`. A **matrix** or
 `runsOnAll` upstream returns a typed envelope — discriminate it with
 `isMatrixJobOutputs` / `isHostJobOutputs`.
 
 **Access patterns summary:**
 
-| Pattern                        | Scope                     | Notes                         |
-| ------------------------------ | ------------------------- | ----------------------------- |
-| `stepRef.result.field`         | Within-job                | Proxy on Step object          |
-| `ctx.outputsOf(stepRef)`       | Within-job                | Works with bare function refs |
-| `jobRef.result.stepName.field` | Cross-job (multi-step)    | Proxy on Job object           |
-| `jobRef.result.field`          | Cross-job (run shorthand) | Flat for single-step jobs     |
-| `ctx.jobOutputs(jobRef)`       | Cross-job                 | Explicit context method       |
+| Pattern                         | Scope                     | Notes                         |
+| ------------------------------- | ------------------------- | ----------------------------- |
+| `stepRef.result.field`          | Within-job                | Proxy on Step object          |
+| `ctx.outputsOf(stepRef)`        | Within-job                | Works with bare function refs |
+| `jobRef.result.stepName.field`  | Cross-job (multi-step)    | Proxy on Job object           |
+| `jobRef.result['step-1'].field` | Cross-job (run shorthand) | The `run` step is `step-1`    |
+| `ctx.jobOutputs(jobRef)`        | Cross-job                 | Explicit context method       |
 
 **Important:** `needs` must be declared explicitly. Output chaining does not auto-infer dependencies -- you must list job dependencies in `needs` even if you access their outputs via `.result`.
 

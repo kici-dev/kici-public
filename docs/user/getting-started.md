@@ -32,14 +32,18 @@ The package manager is detected from your repo's `packageManager` field, lockfil
 
 ### Options
 
-| Flag                                  | Description                                                  |
-| ------------------------------------- | ------------------------------------------------------------ |
-| `--force`                             | Overwrite existing `.kici/` directory                        |
-| `--skip-install`                      | Create files without installing dependencies                 |
-| `--package-manager <npm\|pnpm\|yarn>` | Force a package manager for the install step (default: auto) |
-| `--mjs`                               | JavaScript-only mode (no TypeScript, no deps)                |
-| `--workspace`                         | Make `.kici/` a member of the surrounding workspace          |
-| `--standalone`                        | Force a self-contained `.kici/` even inside a workspace      |
+| Flag                                  | Description                                                                         |
+| ------------------------------------- | ----------------------------------------------------------------------------------- |
+| `--force`                             | Overwrite existing `.kici/` directory                                               |
+| `--skip-install`                      | Create files without installing dependencies                                        |
+| `--package-manager <npm\|pnpm\|yarn>` | Force a package manager for the install step (default: auto)                        |
+| `--mjs`                               | JavaScript-only mode (no TypeScript, no deps)                                       |
+| `--workspace`                         | Make `.kici/` a member of the surrounding workspace                                 |
+| `--standalone`                        | Force a self-contained `.kici/` even inside a workspace                             |
+| `--no-agents-md`                      | Skip writing `.kici/AGENTS.md` (LLM authoring context)                              |
+| `--private-registry <url>`            | Scaffold a workflow `registries:` entry that points at `<url>`                      |
+| `--private-registry-scope <scope>`    | Optional npm package scope (for example `@my-org`) for the private registry         |
+| `--private-registry-secret <ref>`     | Qualified secret reference for the registry token (default: `production:NPM_TOKEN`) |
 
 ### Workspace integration
 
@@ -59,27 +63,27 @@ After running `kici init`, jump straight to [Compile the workflow](#compile-the-
 
 ## Manual setup
 
-If you'd rather wire things up by hand instead of using `kici init`, install the SDK (runtime definitions) and the compiler (CLI tooling) yourself, then create your first workflow.
+If you'd rather wire things up by hand instead of using `kici init`, install the SDK (runtime definitions) and the `kici` CLI yourself, then create your first workflow.
 
-### Install the SDK and compiler
+### Install the SDK and the CLI
 
 ```bash
 pnpm add @kici-dev/sdk
-pnpm add -D @kici-dev/compiler
+pnpm add -D kici
 ```
 
 The examples use pnpm, but npm and yarn work too. With npm:
 
 ```bash
 npm install @kici-dev/sdk
-npm install -D @kici-dev/compiler
+npm install -D kici
 ```
 
 With yarn:
 
 ```bash
 yarn add @kici-dev/sdk
-yarn add -D @kici-dev/compiler
+yarn add -D kici
 ```
 
 ### Create the workflow directory
@@ -148,7 +152,7 @@ const deploy = job('deploy', {
 });
 ```
 
-`run` and `steps` are mutually exclusive. The shorthand is ideal for deploy/notify/smoke-test jobs. See [Single-step job shorthand](sdk/core.md#single-step-job-shorthand) in the SDK reference for details (output access on the resulting `job.result` is flat -- no step-name nesting).
+`run` and `steps` are mutually exclusive. The shorthand is ideal for deploy/notify/smoke-test jobs. See [Single-step job shorthand](sdk/core.md#single-step-job-shorthand) in the SDK reference for details. The `run` function is the job's only step, `step-1`, so a downstream job reads its outputs as `job.result['step-1'].<field>`. The flat read `job.result.<field>` is deprecated and always `undefined`.
 
 ## Compile the workflow
 

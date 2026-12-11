@@ -25,7 +25,7 @@ export interface WebhookNormalizer {
    *
    * Examples:
    * - GitHub: X-GitHub-Delivery header
-   * - GitLab: X-Gitlab-Event-UUID header
+   * - GitLab: Idempotency-Key header
    * - Bitbucket: X-Request-UUID header
    */
   extractDeliveryId(headers: Record<string, string>): string | null;

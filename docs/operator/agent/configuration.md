@@ -527,7 +527,7 @@ KICI_AGENT_TOKEN=kat_<64 hex chars>
 
 ### GitHub token
 
-Set `KICI_GITHUB_TOKEN` for cloning private repositories. The token is passed via git's `http.extraHeader` configuration (not embedded in the URL) to prevent exposure in logs.
+Set `KICI_GITHUB_TOKEN` for cloning private repositories. The agent gives the token to git as an `http.extraHeader` entry in the git environment. The token is not in the clone URL or on the git command line, so it does not show in logs or in the process table.
 
 If the orchestrator provides a short-lived installation token in the job dispatch, it takes precedence over the agent-local token.
 

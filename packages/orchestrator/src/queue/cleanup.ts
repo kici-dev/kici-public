@@ -240,7 +240,7 @@ export async function runCleanup(
 
     for (const runId of affectedRunIds) {
       try {
-        await extras.executionTracker.completeRunIfAllJobsTerminal(runId);
+        await extras.executionTracker.completeRunUnlessRegistering(runId);
       } catch (err) {
         logger.error('Error checking run completion after queue expiry', {
           runId,

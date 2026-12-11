@@ -7,6 +7,7 @@ import {
   CapabilityDeniedError,
   type BringupApiDeps,
 } from './bringup-api.js';
+import { AgentApiRefusalError } from './agent-api-registry.js';
 
 const FRESH = 'box-00007';
 const OPS = 'ops-agent-1';
@@ -231,12 +232,12 @@ describe('createPresignAgentPackageHandler', () => {
     const { deps } = makeDeps({
       agentPackages: { getUrl, get: vi.fn(), has: vi.fn() },
     });
-    await expect(
-      createPresignAgentPackageHandler(deps)(OPS, {
-        targetAgentId: FRESH,
-        platform: 'linux-arm64',
-      }),
-    ).rejects.toThrow(/no agent payload for version 9\.9\.9/);
+    const refusal = createPresignAgentPackageHandler(deps)(OPS, {
+      targetAgentId: FRESH,
+      platform: 'linux-arm64',
+    });
+    await expect(refusal).rejects.toThrow(/no agent payload for version 9\.9\.9/);
+    await expect(refusal).rejects.toBeInstanceOf(AgentApiRefusalError);
   });
 
   it('refuses when no cache store is configured', async () => {

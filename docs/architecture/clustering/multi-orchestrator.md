@@ -322,7 +322,7 @@ The verifier checks every active secret for the routing key, so old and new sign
 
 ### source.register decoupling
 
-The `source.register` message the orchestrator sends to Platform on (re)connect carries only routing keys — no webhook secrets. Platform uses the routing-key list to map incoming deliveries to the right orchestrator and then asks that orchestrator to perform verification. This keeps connection-establishment messages free of secret material and lets secrets update independently of registration. Platform's `UnknownSourceCache` short-circuits deliveries whose routing key matches no registered orchestrator, with negative caching (5-minute TTL) to avoid hammering the registry on bogus traffic.
+The `source.register` message the orchestrator sends to Platform on (re)connect carries only routing keys — no webhook secrets. Platform uses the routing-key list to map incoming deliveries to the right orchestrator and then asks that orchestrator to perform verification. This keeps connection-establishment messages free of secret material and lets secrets update independently of registration. The Platform short-circuits deliveries whose routing key matches no registered orchestrator, and caches each negative result for 5 minutes to avoid hammering the registry on bogus traffic.
 
 ## Orphan recovery
 

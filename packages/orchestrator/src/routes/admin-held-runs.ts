@@ -113,6 +113,8 @@ export interface HeldRunReleaseWiring {
    * never started, and no sweep ever looking at the row again.
    */
   onJobRelease: (signal: ReleaseSignal) => Promise<void>;
+  /** Fail the job of a REJECTED job-scoped hold, as its expiry would. */
+  onJobReject: (hold: HeldRun, failureReason: string) => Promise<void>;
   /** Replay the stored dispatch context of a released workflow-scoped hold. */
   onWorkflowRelease?: (signal: ReleaseSignal) => Promise<void>;
   /**
@@ -390,6 +392,7 @@ async function applyAdminDecision(
       allowSelfApproval: await readAllowSelfApproval(deps.db, customerId),
       resolveTriggererSub: (runId) => resolveTriggererSub(deps.db, runId),
       onJobRelease: deps.release.onJobRelease,
+      onJobReject: deps.release.onJobReject,
       ...(deps.release.onWorkflowRelease && {
         onWorkflowRelease: deps.release.onWorkflowRelease,
       }),

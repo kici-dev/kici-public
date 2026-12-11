@@ -8,6 +8,7 @@ import {
   verifyRepoAccess,
   validateWebhookUrl,
 } from './manifest.js';
+import { createSignedAppOctokit } from './auth.js';
 import {
   stubGithubFetch,
   TEST_APP_PRIVATE_KEY,
@@ -238,7 +239,7 @@ describe('the App helpers call the App server', () => {
     [dotcom, 'https://api.github.com'],
   ])('fetchGithubAppIdentity reads GET /app at %j', async (creds, base) => {
     const requests = stubGithubFetch();
-    await fetchGithubAppIdentity(creds);
+    await fetchGithubAppIdentity(await createSignedAppOctokit(creds));
     expect(requests.map((r) => r.url)).toEqual([`${base}/app`]);
   });
 
@@ -247,7 +248,7 @@ describe('the App helpers call the App server', () => {
     [dotcom, 'https://api.github.com'],
   ])('listGithubAppInstallations lists at %j', async (creds, base) => {
     const requests = stubGithubFetch();
-    await listGithubAppInstallations(creds);
+    await listGithubAppInstallations(await createSignedAppOctokit(creds));
     expect(requests.map((r) => r.url)).toEqual([`${base}/app/installations?per_page=100&page=1`]);
   });
 

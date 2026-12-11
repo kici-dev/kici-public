@@ -233,7 +233,6 @@ export async function settleSecurityCheckForOutcome(args: {
   reason?: string | undefined;
   actor?: string | undefined;
   via?: string | undefined;
-  excludeHoldIds?: readonly string[] | undefined;
   skipCommits?: ReadonlySet<string> | undefined;
 }): Promise<SettleSecurityCheckResult> {
   return settleSecurityHoldCheck({
@@ -250,7 +249,6 @@ export async function settleSecurityCheckForOutcome(args: {
       actor: args.actor,
       via: args.via,
     }),
-    excludeHoldIds: args.excludeHoldIds,
   });
 }
 
@@ -298,8 +296,7 @@ export async function settleSecurityCheckForDecision(args: {
  * `approveByQueueType`) and, on an approve, BEFORE the resume, so a replayed
  * dispatch that holds again overwrites this terminal status with its pending
  * one, not the reverse. The ending hold's id is always excluded from the
- * contention query; a sweep that has not flipped its batch yet names the rest
- * in `excludeHoldIds`.
+ * contention query.
  *
  * Never throws: a provider error must not stop the hold's terminalization.
  * Callers bind suppression to the returned `posted` (a check was written, not
@@ -312,7 +309,6 @@ export async function settleSecurityHoldCheck(args: {
   status: CheckStatus;
   title: string;
   summary: string;
-  excludeHoldIds?: readonly string[] | undefined;
   /**
    * Commits this caller already wrote in the same pass: a sweep's holds on one
    * commit share one check run and identical copy, so a second write is a
@@ -340,7 +336,7 @@ export async function settleSecurityHoldCheck(args: {
       orgId: hold.org_id,
       repoIdentifier: run.repoIdentifier,
       sha: run.sha,
-      excludeHoldIds: [hold.id, ...(args.excludeHoldIds ?? [])],
+      excludeHoldIds: [hold.id],
     });
     if (contender) {
       logger.info('Left the security check pending: another hold on the commit still owns it', {

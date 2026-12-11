@@ -173,23 +173,29 @@ export function getFleetTopology(runtime: FleetRuntime): FleetTopology {
 }
 
 /**
- * Root call (includeCoordinatorMesh=true) for this node's subtree. An orchestrator absent from
- * `selectionByOrch` collects all.
+ * Root call (includeCoordinatorMesh=true) for this node's subtree. A null `selectionByOrch`
+ * collects everything. Otherwise only the orchestrators it names are contacted: this node keeps
+ * its local bundle, and an absent peer or worker gets no request.
  */
 export function collectFleet(
   runtime: FleetRuntime,
   selectionByOrch: Map<string, FleetSelection> | null,
 ): Promise<Buffer> {
-  const localSelection: FleetSelection = selectionByOrch?.get(runtime.instanceId) ?? {
-    all: true,
-    agentIds: [],
-    workerInstanceIds: [],
-  };
-  const deps = buildFleetCollectorDeps(
+  const selectAll: FleetSelection = { all: true, agentIds: [], workerInstanceIds: [] };
+  const selectNone: FleetSelection = { all: false, agentIds: [], workerInstanceIds: [] };
+  const localSelection = selectionByOrch
+    ? (selectionByOrch.get(runtime.instanceId) ?? selectNone)
+    : selectAll;
+  const base = buildFleetCollectorDeps(
     runtime,
-    (instanceId) =>
-      selectionByOrch?.get(instanceId) ?? { all: true, agentIds: [], workerInstanceIds: [] },
+    (instanceId) => selectionByOrch?.get(instanceId) ?? selectAll,
   );
+  const deps: FleetCollectorDeps = selectionByOrch
+    ? {
+        ...base,
+        listPeers: () => base.listPeers().filter((p) => selectionByOrch.has(p.instanceId)),
+      }
+    : base;
   return collectFleetSubtree(
     {
       logWindowHours: runtime.logWindowHours,

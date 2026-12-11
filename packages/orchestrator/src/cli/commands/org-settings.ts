@@ -466,13 +466,15 @@ export function registerOrgSettingsCommands(
   );
 
   // A Dockerfile image build runs on the agent host OUTSIDE the job's hardened
-  // sandbox, so an untrusted ref (a fork PR) is refused unless the operator opts in.
+  // sandbox, so an untrusted ref is refused unless the operator opts in.
   registerValueSetter(
     orgSettings,
     getClient,
     'allow-untrusted-dockerfile-builds <value>',
-    "Permit an untrusted ref (fork PR) to build a job's container image from a " +
-      'Dockerfile. Default false. The build is NOT sandboxed — it runs arbitrary ' +
+    "Permit an untrusted ref to build a job's container image from a Dockerfile. " +
+      'Examples of an untrusted ref: a fork pull request, a pull request from a source ' +
+      'other than a GitHub App, an internally-triggered run without a trusted emitter. ' +
+      'Default false. The build is NOT sandboxed — it runs arbitrary ' +
       "RUN commands on the agent host's container daemon.",
     (value) => ({ allowUntrustedDockerfileBuilds: parseBoolOrExit(value) }),
   );

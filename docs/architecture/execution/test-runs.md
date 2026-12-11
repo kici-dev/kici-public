@@ -65,6 +65,17 @@ In direct mode (`kici connect`, `--orchestrator-url`, or `KICI_ORCHESTRATOR_TOKE
 
 The overlay tarball does not go through either control path. The CLI uploads it straight to object storage through the presigned URL that the upload-init call returns. The orchestrator signs it with `KICI_STORAGE_UPLOAD_ENDPOINT`, falling back to `KICI_STORAGE_EXTERNAL_ENDPOINT`, then `KICI_STORAGE_ENDPOINT`. Once the upload step ends, whether it succeeded or failed, the CLI deletes the local tarball and its temporary directory. Before it builds a new tarball, the CLI also deletes overlay temporary directories older than a day. These are left by a run that was killed during its upload, or by an earlier CLI version.
 
+A trigger that names an `uploadId` must name an upload the orchestrator can serve. The orchestrator refuses the trigger with `status: rejected` (HTTP `422`) and a `reason` that names the upload in these cases:
+
+- The trigger has no `cliPublicKey`, so the orchestrator cannot decrypt the overlay.
+- The orchestrator has no object storage.
+- No upload record has that id.
+- The upload expired. An upload is valid for 24 hours.
+- Object storage holds no tarball for the upload, for example because the upload to the presigned URL failed.
+- Object storage gives no download URL for the tarball.
+
+Without the overlay, the run would execute the committed tree, not the developer's working tree. The CLI prints the reason and makes no run.
+
 ## Upload encryption
 
 Test run tarballs are encrypted using ephemeral X25519 ECDH key exchange with AES-256-GCM symmetric encryption. This ensures that uploaded content is protected in transit and at rest in object storage.
@@ -276,6 +287,6 @@ No additional bucket configuration is required -- operators only need to ensure 
 
 ## See also
 
-- [Data Flows](../data-flows.md) -- production webhook and job execution flows
-- [Protocol Messages](../protocol-messages.md) -- full protocol schema reference
-- [Secrets Management](../security/secrets.md) -- configuring the `allowLocalExecution` flag
+- [Data flows](../data-flows.md) -- production webhook and job execution flows
+- [Protocol messages](../protocol-messages.md) -- full protocol schema reference
+- [Secrets management](../security/secrets.md) -- configuring the `allowLocalExecution` flag

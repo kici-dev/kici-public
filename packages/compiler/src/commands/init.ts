@@ -788,7 +788,8 @@ ${npmrcScopeLine}//${url.replace(/^https?:\/\//, '')}/:_authToken=\${MY_NPM_TOKE
     );
   } else {
     logger.info(pc.gray('Writing .kici/workflows/private-registry-example.ts.example'));
-    await writeFile(examplePath, workflowExample, 'utf-8');
+    const hostExample = rewriteRunsOnForHost(workflowExample, os.platform(), os.arch());
+    await writeFile(examplePath, hostExample, 'utf-8');
   }
 
   const npmrcPath = path.join(kiciDir, '.npmrc.example');

@@ -145,10 +145,7 @@ describe('listGithubAppInstallations', () => {
       .fn()
       .mockResolvedValueOnce({ data: page1 })
       .mockResolvedValueOnce({ data: page2 });
-    const grants = await listGithubAppInstallations(
-      { appId: '1', privateKey: 'PEM' },
-      { appOctokit: { request } as never },
-    );
+    const grants = await listGithubAppInstallations({ request } as never);
     expect(grants).toHaveLength(101);
     expect(grants[100]).toEqual({
       id: 101,
@@ -173,10 +170,7 @@ describe('listGithubAppInstallations', () => {
         { id: 5, account: { login: 'alice', type: 'User' }, permissions: { checks: 'write' } },
       ],
     });
-    const grants = await listGithubAppInstallations(
-      { appId: '1', privateKey: 'PEM' },
-      { appOctokit: { request } as never },
-    );
+    const grants = await listGithubAppInstallations({ request } as never);
     expect(grants).toEqual([
       { id: 5, account: 'alice', accountType: 'User', permissions: { checks: 'write' } },
     ]);

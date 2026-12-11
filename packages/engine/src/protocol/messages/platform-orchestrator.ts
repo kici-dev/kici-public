@@ -214,9 +214,11 @@ export const webhookRelayStartSchema = z.object({
   /** Inbound HTTP request client IP for IP-allowlist verification (generic webhooks). */
   clientIp: z.string().nullish(),
   /**
-   * Selected inbound headers (lowercased keys). Senders SHOULD include only
-   * headers the verification path uses (signature alt-name, x-hub-signature,
-   * etc.) and route metadata, never bulk headers.
+   * Inbound headers (lowercased keys). A GitHub relay carries the GitHub
+   * delivery, event, target and signature headers. A generic relay carries the
+   * sender's headers minus hop-by-hop, framing, cookie and edge-proxy headers,
+   * because the orchestrator reads the event and signature headers its source
+   * config names.
    */
   headers: z.record(z.string(), z.string()),
   /** Total body size in bytes; a decoded-chunk sum that differs yields rejected_misconfigured. */

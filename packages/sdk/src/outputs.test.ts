@@ -197,13 +197,12 @@ describe('createJobOutputProxy', () => {
     expect((proxy as any).test).toEqual({ passed: true });
   });
 
-  it('single-step (run shorthand) job: job.result.field resolves directly', () => {
-    // For run shorthand jobs, outputs are flat (no step nesting)
-    jobOutputsMap.set('deploy', { url: 'https://example.com', status: 'success' });
+  it('run shorthand job: job.result resolves its outputs under step-1', () => {
+    jobOutputsMap.set('deploy', { 'step-1': { url: 'https://example.com', status: 'success' } });
 
     const proxy = createJobOutputProxy('deploy');
-    expect((proxy as any).url).toBe('https://example.com');
-    expect((proxy as any).status).toBe('success');
+    expect((proxy as any)['step-1']).toEqual({ url: 'https://example.com', status: 'success' });
+    expect((proxy as any).url).toBeUndefined();
   });
 
   it('throws when job has not produced outputs yet', () => {

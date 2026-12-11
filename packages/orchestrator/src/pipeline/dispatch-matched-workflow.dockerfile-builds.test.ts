@@ -54,11 +54,15 @@ describe('resolveWorkflowDockerfileBuilds', () => {
     expect(reason).toMatch(/job 'build'/);
     expect(reason).toMatch(/\.kici\/ci\.Dockerfile/);
     expect(reason).toMatch(/allow-untrusted-dockerfile-builds/);
-    // ...and every way a ref gets here: a `kiciEvent()` subscriber that
-    // inherited a non-trusted tier, or nothing at all, is neither "a fork PR"
-    // nor "a contributor whose trust could not be resolved". "without a trusted
-    // emitter" covers both the inherited-untrusted and inherited-nothing cases.
+    // ...and the ways a ref gets here. A pull request from a source with no
+    // fork model resolves no tier, so it is untrusted without being a fork.
+    // "without a trusted emitter" covers a `kiciEvent()` subscriber that
+    // inherited a non-trusted tier and one that inherited nothing at all.
+    expect(reason).toMatch(/a fork pull request/);
+    expect(reason).toMatch(/a pull request from a source other than a GitHub App/);
     expect(reason).toMatch(/internally-triggered run without a trusted emitter/);
+    // Trust is resolved from the ref alone, never from the contributor's identity.
+    expect(reason).not.toMatch(/contributor/);
   });
 
   it('allows an untrusted ref once the operator opts in', () => {
