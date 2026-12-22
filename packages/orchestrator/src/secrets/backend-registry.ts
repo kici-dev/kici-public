@@ -4,6 +4,7 @@
  * Manages the secret_backends table: CRUD operations, config encryption,
  * and factory methods to create SecretStore instances from registered backends.
  */
+import { createHash } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type {
   BackendDescriptor,
@@ -13,8 +14,9 @@ import type {
   SecretStore,
 } from '@kici-dev/engine';
 import type { Logger } from '@kici-dev/shared';
-import { encrypt, decrypt, type EncryptedValue } from '@kici-dev/shared';
+import { encrypt, decrypt, toErrorMessage, type EncryptedValue } from '@kici-dev/shared';
 import { PgSecretStore } from './pg-secret-store.js';
+import { UnavailableBackendStore } from './unavailable-backend-store.js';
 import { VaultSecretStore, type VaultConfig } from './vault-secret-store.js';
 import type { AuditLogger } from './audit-logger.js';
 
@@ -59,6 +61,20 @@ function rowToDescriptor(row: SecretBackendRow): BackendDescriptor {
 }
 
 /**
+ * Hash of the row columns that a built store depends on. A change of
+ * credentials re-encrypts `config_encrypted` under a fresh IV, and a removed
+ * and re-added backend gets a new `id`, so each such change gives a new hash.
+ * Health and sync status columns are not part of it: the periodic checks
+ * write them, and they do not change a store.
+ */
+function storesFingerprint(rows: SecretBackendRow[]): string {
+  const material = rows
+    .map((r) => [r.id, r.name, r.backend_type, r.config_key_version, r.config_encrypted])
+    .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+  return createHash('sha256').update(JSON.stringify(material)).digest('hex');
+}
+
+/**
  * Registry for secret backends.
  *
  * Encrypts backend config at rest using AES-256-GCM with the backend name
@@ -100,7 +116,7 @@ export class BackendRegistry {
     }
   }
 
-  /** Loud, recovery-pointing error for a backend stranded by key rotation. */
+  /** Recovery-pointing error for a backend stranded by key rotation. */
   private strandedError(name: string): Error {
     return new Error(
       `secret backend '${name}' cannot be decrypted with the configured master key(s). ` +
@@ -237,41 +253,99 @@ export class BackendRegistry {
 
   /**
    * Create SecretStore instances for all enabled backends.
-   * Returns a map of backend name to SecretStore.
+   * Returns a map of backend name to SecretStore. A row that cannot be built
+   * maps to an `UnavailableBackendStore`, which rejects each operation.
    */
   async loadAllStores(auditLogger: AuditLogger): Promise<Map<string, SecretStore>> {
-    const rows = (await this.db
+    return this.buildStores(await this.selectEnabledRows(), auditLogger);
+  }
+
+  /**
+   * Read the enabled backend rows, and build their stores only when the rows
+   * differ from the ones `knownFingerprint` was computed from.
+   *
+   * The fingerprint and the stores come from one read of the rows, so the
+   * stores always match the fingerprint returned with them. `stores` is null
+   * when the rows are unchanged: the caller keeps the stores it built for
+   * `knownFingerprint`, which avoids a new Vault login for each call.
+   */
+  async loadStoresIfChanged(
+    auditLogger: AuditLogger,
+    knownFingerprint?: string,
+  ): Promise<{ fingerprint: string; stores: Map<string, SecretStore> | null }> {
+    const rows = await this.selectEnabledRows();
+    const fingerprint = storesFingerprint(rows);
+    if (fingerprint === knownFingerprint) return { fingerprint, stores: null };
+    return { fingerprint, stores: await this.buildStores(rows, auditLogger) };
+  }
+
+  private async selectEnabledRows(): Promise<SecretBackendRow[]> {
+    return (await this.db
       .selectFrom('secret_backends')
       .selectAll()
       .where('enabled', '=', true)
       .execute()) as SecretBackendRow[];
+  }
 
+  private async buildStores(
+    rows: SecretBackendRow[],
+    auditLogger: AuditLogger,
+  ): Promise<Map<string, SecretStore>> {
     const stores = new Map<string, SecretStore>();
 
     for (const row of rows) {
-      let config: Record<string, unknown> = {};
-
-      // PG backends reuse the orchestrator's own DB — no encrypted config needed.
-      // The migration seeds them with config_encrypted = '' as a sentinel.
-      if (row.config_encrypted) {
-        const { json, usedOldKey } = this.decryptConfigWithFallback(row);
-        config = JSON.parse(json);
-        if (usedOldKey) {
-          await this.selfHealStrandedRow(row, json);
-        }
-      }
-
-      const store = this.createStoreForBackend(
-        row.backend_type as BackendType,
-        config,
-        auditLogger,
-      );
+      const store = await this.buildRowStore(row, auditLogger);
       if (store) {
         stores.set(row.name, store);
       }
     }
 
     return stores;
+  }
+
+  /**
+   * Build the store of one row. A row that does not decrypt, or whose config
+   * the store refuses, becomes an `UnavailableBackendStore`: one bad row must
+   * fail only the jobs that bind its backend, on boot and at runtime alike. A
+   * database error of the self-heal write still propagates, because the
+   * caller caches the result until the rows change.
+   */
+  private async buildRowStore(
+    row: SecretBackendRow,
+    auditLogger: AuditLogger,
+  ): Promise<SecretStore | null> {
+    let json = '{}';
+    // PG backends reuse the orchestrator's own DB — no encrypted config needed.
+    // The migration seeds them with config_encrypted = '' as a sentinel.
+    if (row.config_encrypted) {
+      let usedOldKey: boolean;
+      try {
+        ({ json, usedOldKey } = this.decryptConfigWithFallback(row));
+      } catch (err) {
+        return this.unavailable(row.name, err as Error);
+      }
+      if (usedOldKey) {
+        await this.selfHealStrandedRow(row, json);
+      }
+    }
+
+    try {
+      const config = JSON.parse(json) as Record<string, unknown>;
+      return this.createStoreForBackend(row.backend_type as BackendType, config, auditLogger);
+    } catch (err) {
+      return this.unavailable(
+        row.name,
+        new Error(`secret backend '${row.name}' has an invalid config: ${toErrorMessage(err)}`),
+      );
+    }
+  }
+
+  private unavailable(name: string, error: Error): UnavailableBackendStore {
+    this.logger?.error('secret backend is unavailable — jobs that bind it fail until it is fixed', {
+      backend: name,
+      error: error.message,
+    });
+    return new UnavailableBackendStore(error);
   }
 
   createStoreForBackend(
@@ -378,5 +452,56 @@ export class BackendRegistry {
       }
     });
     return { reEncrypted, skipped };
+  }
+
+  /**
+   * Delete each backend whose config neither the current nor the old master
+   * key decrypts, the backends that `loadAllStores` makes unavailable. A row
+   * that decrypts under either key is kept: the orchestrator re-seals an
+   * old-key row at load. A sentinel row (`config_encrypted = ''`) is never
+   * decrypted, so it is always kept. With `dryRun`, nothing is deleted.
+   *
+   * The rows are locked for the read, so a row that a running orchestrator
+   * re-seals is either judged after the re-seal or not changed until the
+   * delete commits.
+   */
+  async purgeUndecryptable(opts: { dryRun: boolean }): Promise<{
+    stale: string[];
+    kept: string[];
+  }> {
+    return this.db.transaction().execute(async (trx) => {
+      const rows = (await trx
+        .selectFrom('secret_backends')
+        .selectAll()
+        .orderBy('name', 'asc')
+        .forUpdate()
+        .execute()) as SecretBackendRow[];
+      const stale: SecretBackendRow[] = [];
+      const kept: string[] = [];
+      for (const row of rows) {
+        if (row.config_encrypted && !this.decrypts(row)) stale.push(row);
+        else kept.push(row.name);
+      }
+      if (!opts.dryRun && stale.length > 0) {
+        await trx
+          .deleteFrom('secret_backends')
+          .where(
+            'id',
+            'in',
+            stale.map((r) => r.id),
+          )
+          .execute();
+      }
+      return { stale: stale.map((r) => r.name), kept };
+    });
+  }
+
+  private decrypts(row: SecretBackendRow): boolean {
+    try {
+      this.decryptConfigWithFallback(row);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

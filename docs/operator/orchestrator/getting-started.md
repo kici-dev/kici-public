@@ -197,7 +197,7 @@ services:
       POSTGRES_USER: kici
       POSTGRES_PASSWORD: '${POSTGRES_PASSWORD}'
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U kici -d kici']
       interval: 5s
@@ -384,11 +384,13 @@ With `KICI_BASE_PATH=/orchestrator`:
 
 ```caddyfile
 your-domain.example {
-    handle_path /orchestrator/* {
+    handle /orchestrator/* {
         reverse_proxy localhost:4000
     }
 }
 ```
+
+The proxy must keep the prefix, because the orchestrator serves every route under it. Do not use `handle_path`: it strips the prefix, and the orchestrator then answers 404.
 
 ### Idle connections from the proxy
 

@@ -381,7 +381,7 @@ Agent                              Orchestrator (UserCache)          Object stor
   |                                      |-- enforce per-org quota ------>|
 ```
 
-The save is **immutable** and **atomic**. The orchestrator declines (`skip: true`) up front if the exact key already exists. Otherwise the agent uploads to a `.tmp-<uuid>` object via a presigned PUT, then `cache.user.save.complete` triggers a server-side copy temp→final, a delete of the temp, an `initMeta` to stamp TTL metadata, and `.hash` / `.size` companion writes. Because the final key only appears after the copy, a crashed upload never leaves a corrupt committed entry. The committing save then enforces the per-org byte quota, evicting oldest entries until the org is back under `KICI_USER_CACHE_QUOTA_BYTES`.
+The save is **immutable** and **atomic**. The orchestrator declines (`skip: true`) up front if the exact key already exists. Otherwise the agent uploads to a `.tmp-<uuid>` object via a presigned PUT, then `cache.user.save.complete` triggers a server-side copy temp→final, a delete of the temp, an `initMeta` to stamp TTL metadata, and `.hash` / `.size` companion writes. Because the final key only appears after the copy, a crashed upload never leaves a corrupt committed entry. The committing save then enforces the per-org byte quota, evicting the least recently used entries until the org is back under its quota. The quota is the org's own setting, or `KICI_USER_CACHE_QUOTA_BYTES` when the org sets none.
 
 ### Trust → scope mapping
 
@@ -413,7 +413,7 @@ All Orchestrators LISTEN on 'kici_event_channel' channel
   |
   v
 EventRouter.onNotification(eventId) [private]
-  |-- EventStore.tryLeaseForProcessing(eventId, nodeId, leaseDurationMs)
+  |-- EventStore.tryLeaseForProcessing(eventId, nodeId)
   |     (atomic UPDATE: claim only if processed=false AND dlq_at IS NULL
   |      AND (claimed_at IS NULL OR claimed_at < NOW() - leaseDurationMs);
   |      increments attempts and records claimed_at/claimed_by atomically)

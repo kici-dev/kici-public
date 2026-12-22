@@ -9,7 +9,12 @@ import type { Kysely } from 'kysely';
 import type { Database } from '../db/types.js';
 import { HostRosterStore, HostStatus } from '../agent/host-roster.js';
 import type { RegistrationStore } from '../registration/registration-store.js';
-import { canonicalizeLabelSet, canonicalizeMatcher, matcherSatisfiedBy } from '@kici-dev/engine';
+import {
+  canonicalizeLabelSet,
+  canonicalizeMatcher,
+  InventoryLifecycleClass,
+  matcherSatisfiedBy,
+} from '@kici-dev/engine';
 import type {
   DashboardFleetHostsResponse,
   DashboardFleetHostResponse,
@@ -118,7 +123,7 @@ export async function handleFleetPreviewRequest(
     if (h.status === HostStatus.ready) {
       out.push({ entry, disposition: 'target' });
       targetCount++;
-    } else if (h.lifecycleClass === 'ephemeral') {
+    } else if (h.lifecycleClass === InventoryLifecycleClass.enum.ephemeral) {
       out.push({ entry, disposition: 'skipped-ephemeral' });
     } else {
       // Declared-but-absent durable host: counted toward the fan-out only when
@@ -179,7 +184,8 @@ export async function handleFleetWorkflowsForHostRequest(
 
     let disposition: FleetHostDisposition;
     if (entry.status === HostStatus.ready) disposition = 'target';
-    else if (entry.lifecycleClass === 'ephemeral') disposition = 'skipped-ephemeral';
+    else if (entry.lifecycleClass === InventoryLifecycleClass.enum.ephemeral)
+      disposition = 'skipped-ephemeral';
     else disposition = predicate.onUnreachable === 'hold' ? 'target' : 'unreachable-durable';
 
     workflows.push({

@@ -113,6 +113,30 @@ describe('NotificationsClient.load', () => {
     );
   });
 
+  // fails-when: a list response lacks its key and the client reads it as an empty list
+  // breaks-if-wrong: a response that carries the key with an empty array still lists nothing
+  it.each([
+    ['listChannels', 'channels'],
+    ['listSubscriptions', 'subscriptions'],
+    ['listIdentities', 'identities'],
+  ] as const)('%s rejects a response without its %s key', async (method, key) => {
+    mockConfig(baseConfig);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(okJson({ unexpected: [] }));
+    const client = await NotificationsClient.load();
+    await expect(client[method]()).rejects.toThrowError(new RegExp(key));
+  });
+
+  it.each([
+    ['listChannels', 'channels'],
+    ['listSubscriptions', 'subscriptions'],
+    ['listIdentities', 'identities'],
+  ] as const)('%s returns an empty list for an empty %s array', async (method, key) => {
+    mockConfig(baseConfig);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(okJson({ [key]: [] }));
+    const client = await NotificationsClient.load();
+    await expect(client[method]()).resolves.toEqual([]);
+  });
+
   it('maps a 403 to a forbidden DashboardClientError', async () => {
     mockConfig(baseConfig);
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(

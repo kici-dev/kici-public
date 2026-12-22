@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 
 /**
  * Reusable restore-on-exit safety net for publish scripts that temporarily
@@ -14,6 +14,17 @@ import { writeFileSync } from 'node:fs';
  * A shared module, so the chained `kici` publish wrapper gets the same
  * guarantee as the workspace publish.
  */
+
+/**
+ * Replace a file in one step, so a concurrent reader gets the old or the new
+ * content. The packages publish in parallel and each `pnpm publish` reads every
+ * workspace manifest: a write in place shows such a reader an empty file.
+ */
+export function replaceFileSync(filePath, content) {
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(tmp, content, 'utf-8');
+  renameSync(tmp, filePath);
+}
 
 /** path -> original content. Files to restore on unexpected exit. */
 const pending = new Map();
@@ -48,7 +59,7 @@ export function unregisterRestore(filePath) {
 export function flushRestores() {
   for (const [filePath, content] of pending) {
     try {
-      writeFileSync(filePath, content, 'utf-8');
+      replaceFileSync(filePath, content);
     } catch {
       // best effort — process may be exiting
     }

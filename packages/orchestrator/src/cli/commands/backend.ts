@@ -6,9 +6,16 @@
 import { readFileSync } from 'node:fs';
 import type { Command } from 'commander';
 import type { AdminApiClient } from '../api-client.js';
-import { purgeSecretBackendsDirect } from '@kici-dev/shared';
+import { VaultAuthMethod } from '../../secrets/vault-secret-store.js';
 import { confirmPrompt } from './shared/confirm.js';
 import { cliAction, requireDbOnlyUrl } from './shared/cli-action.js';
+import {
+  purgeStaleBackendsDirect,
+  resolveDirectSecretSettings,
+  secretEnvFromEnvFile,
+} from './shared/secret-direct.js';
+
+const AUTH_METHOD_HELP = `Vault auth method: ${VaultAuthMethod.options.join(' or ')}`;
 
 export function registerBackendCommands(program: Command, getClient: () => AdminApiClient): void {
   const backend = program.command('backend').description('Manage secret backends');
@@ -19,7 +26,7 @@ export function registerBackendCommands(program: Command, getClient: () => Admin
     .requiredOption('--type <type>', 'Backend type: pg or vault')
     // Vault options
     .option('--vault-url <url>', 'Vault/OpenBao URL (env: KICI_BACKEND_VAULT_URL)')
-    .option('--auth-method <method>', 'Vault auth method: approle or token', 'approle')
+    .option('--auth-method <method>', AUTH_METHOD_HELP, VaultAuthMethod.enum.approle)
     .option('--role-id <id>', 'Vault AppRole role ID (env: KICI_BACKEND_ROLE_ID)')
     .option('--secret-id <id>', 'Vault AppRole secret ID (env: KICI_BACKEND_SECRET_ID)')
     .option('--secret-id-file <path>', 'Read Vault secret ID from file (avoids shell history)')
@@ -136,7 +143,7 @@ export function registerBackendCommands(program: Command, getClient: () => Admin
     // Same config options as add, for inline testing
     .option('--type <type>', 'Backend type: pg or vault')
     .option('--vault-url <url>', 'Vault/OpenBao URL (env: KICI_BACKEND_VAULT_URL)')
-    .option('--auth-method <method>', 'Vault auth method: approle or token', 'approle')
+    .option('--auth-method <method>', AUTH_METHOD_HELP, VaultAuthMethod.enum.approle)
     .option('--role-id <id>', 'Vault AppRole role ID (env: KICI_BACKEND_ROLE_ID)')
     .option('--secret-id <id>', 'Vault AppRole secret ID (env: KICI_BACKEND_SECRET_ID)')
     .option('--secret-id-file <path>', 'Read Vault secret ID from file')
@@ -179,28 +186,50 @@ export function registerBackendCommands(program: Command, getClient: () => Admin
       }),
     );
 
-  // Removes backends whose config no longer decrypts (e.g. KICI_SECRET_KEY
-  // rotated). The default `pg` backend is kept: its config_encrypted is the ''
-  // sentinel. Direct-DB only, because it must run before the orchestrator
-  // starts: BackendRegistry.loadAllStores() crashes startup after a key rotation.
-
+  // Direct-DB only, so it also runs when no orchestrator is up. A running
+  // orchestrator fails only the jobs that bind an undecryptable backend.
   backend
     .command('purge-stale')
     .description(
       'Delete backends with encrypted config that can no longer be decrypted (direct-DB, pre-orchestrator)',
     )
     .option('--database-url <url>', 'Orchestrator DB URL (or KICI_DATABASE_URL)')
+    .option(
+      '--env-file <path>',
+      'Read KICI_SECRET_KEY* from this orchestrator env file instead of the shell',
+    )
+    .option('--dry-run', 'List stale backends without deleting them', false)
     .option('--json', 'Emit JSON output')
     .action(
-      cliAction(async (opts) => {
-        const dbUrl = requireDbOnlyUrl(opts.databaseUrl);
-        const { deleted } = await purgeSecretBackendsDirect(dbUrl);
-        if (opts.json) {
-          console.log(JSON.stringify({ deleted }));
-        } else {
-          console.log(`backend purge-stale: deleted=${deleted} (direct)`);
-        }
-      }),
+      cliAction(
+        async (opts: {
+          databaseUrl?: string;
+          envFile?: string;
+          dryRun: boolean;
+          json?: boolean;
+        }) => {
+          const dbUrl = requireDbOnlyUrl(opts.databaseUrl);
+          const settings = resolveDirectSecretSettings(
+            opts.envFile ? secretEnvFromEnvFile(opts.envFile) : process.env,
+          );
+          const { stale, kept } = await purgeStaleBackendsDirect(dbUrl, settings, {
+            dryRun: opts.dryRun,
+          });
+          const deleted = opts.dryRun ? 0 : stale.length;
+          if (opts.json) {
+            console.log(
+              JSON.stringify({ deleted, stale, kept, ...(opts.dryRun ? { dryRun: true } : {}) }),
+            );
+            return;
+          }
+          console.log(
+            opts.dryRun
+              ? `backend purge-stale (dry-run): stale=${stale.length} (direct)`
+              : `backend purge-stale: deleted=${deleted} (direct)`,
+          );
+          for (const name of stale) console.log(`  ${opts.dryRun ? 'stale' : 'deleted'} ${name}`);
+        },
+      ),
     );
 
   backend
@@ -242,7 +271,7 @@ function buildVaultConfig(opts: Record<string, string | undefined>): Record<stri
 
   const config: Record<string, unknown> = {
     vaultUrl,
-    authMethod: opts.authMethod ?? 'approle',
+    authMethod: opts.authMethod ?? VaultAuthMethod.enum.approle,
     mountPath: opts.mountPath ?? 'secret',
   };
 
@@ -251,7 +280,7 @@ function buildVaultConfig(opts: Record<string, string | undefined>): Record<stri
 
   const authMethod = config.authMethod as string;
 
-  if (authMethod === 'approle') {
+  if (authMethod === VaultAuthMethod.enum.approle) {
     const roleId = opts.roleId ?? process.env.KICI_BACKEND_ROLE_ID;
     if (!roleId) {
       console.error('Error: --role-id or KICI_BACKEND_ROLE_ID is required for approle auth');
@@ -273,7 +302,7 @@ function buildVaultConfig(opts: Record<string, string | undefined>): Record<stri
       process.exit(1);
     }
     config.secretId = secretId;
-  } else if (authMethod === 'token') {
+  } else if (authMethod === VaultAuthMethod.enum.token) {
     const token = opts.token ?? process.env.KICI_BACKEND_TOKEN;
     if (!token) {
       console.error('Error: --token or KICI_BACKEND_TOKEN is required for token auth');

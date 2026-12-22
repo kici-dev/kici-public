@@ -33,15 +33,18 @@ The orchestrator provides endpoints for remote test runs triggered by `kici run 
 
 ### Endpoints
 
-| Method | Path                               | Description                                                        |
-| ------ | ---------------------------------- | ------------------------------------------------------------------ |
-| `POST` | `/api/v1/test/trigger`             | Trigger a test run with a fixture payload                          |
-| `POST` | `/api/v1/test/cancel`              | Cancel a running test                                              |
-| `GET`  | `/api/v1/test/runs/:runId`         | Get status of a test run                                           |
-| `GET`  | `/api/v1/test/runs/:runId/logs`    | Get logs for a test run                                            |
-| `POST` | `/api/v1/uploads/init`             | Initialize a tarball upload (returns signed URL + encryption keys) |
-| `GET`  | `/api/v1/uploads/:uploadId/status` | Check upload status                                                |
-| `WS`   | `/api/v1/observe/:runId`           | Real-time observer channel (read-only log streaming)               |
+By default the CLI sends its requests to the Platform, which relays them to the orchestrator. In direct mode the CLI calls these endpoints on the orchestrator:
+
+| Method | Path                              | Description                                                                  |
+| ------ | --------------------------------- | ---------------------------------------------------------------------------- |
+| `GET`  | `/api/v1/test/whoami`             | Check the token                                                              |
+| `POST` | `/api/v1/test/uploads/init`       | Initialize a tarball upload (returns a signed URL and encryption public key) |
+| `POST` | `/api/v1/test/trigger`            | Trigger a test run with a fixture payload                                    |
+| `GET`  | `/api/v1/test/runs/:runId`        | Get status of a test run                                                     |
+| `GET`  | `/api/v1/test/runs/:runId/logs`   | Get logs for a test run                                                      |
+| `POST` | `/api/v1/test/runs/:runId/cancel` | Cancel a running test                                                        |
+
+Each endpoint needs an orchestrator admin token that is not scoped to a routing key. The CLI follows a run by polling the status and logs endpoints.
 
 ### Upload storage
 
@@ -59,20 +62,13 @@ No additional bucket or storage configuration is required beyond the existing ca
 
 Test runs access secrets through the same secret resolution flow as production runs. Secret contexts are managed via `kici-admin secret` commands -- see [Secrets management](../security/secrets.md) for details.
 
-### Observer channel
-
-The observer WebSocket endpoint (`/api/v1/observe/:runId`) streams real-time execution updates to CLI clients:
-
-- Authenticated via API key token in the subscribe message
-- Multiple clients can observe the same run simultaneously
-- Supports reconnection with backfill of missed messages via `lastSeenTimestamp`
-- Zero overhead for production (non-test) runs -- observer broadcasting is gated on an in-memory set
-
 For the full architecture, see [Test run architecture](../../architecture/execution/test-runs.md).
 
 ## Job recovery
 
 When the orchestrator restarts (planned upgrade, crash, or resource pressure), running jobs are not immediately lost. The recovery protocol gives agents a grace period to reconnect and resume in-flight jobs.
+
+Recovery applies to static agents only. A scaler-managed agent is destroyed when it disconnects. The orchestrator then requeues a job that had not started, and fails a job that had.
 
 ### Default behavior
 
@@ -92,36 +88,37 @@ When the orchestrator restarts (planned upgrade, crash, or resource pressure), r
 
 ### Monitoring recovery
 
-Query the `dispatch_queue` table to check for jobs in recovery:
+Query the orchestrator database to check for jobs in recovery:
 
 ```sql
 -- Jobs currently in recovery
 SELECT count(*) FROM dispatch_queue WHERE status = 'recovering';
 
 -- Recent recovery timeout failures
-SELECT id, run_id, error_message, updated_at
-FROM dispatch_queue
+SELECT run_id, job_id, error_message, completed_at
+FROM execution_jobs
 WHERE status = 'failed'
-  AND error_message LIKE '%recovery timeout%'
-ORDER BY updated_at DESC;
+  AND error_message LIKE '%recovery window%'
+ORDER BY completed_at DESC
+LIMIT 10;
 ```
 
 **Structured log fields** for Loki alerting:
 
-| Field                     | Description                                   |
-| ------------------------- | --------------------------------------------- |
-| `recovery_duration`       | Milliseconds between disconnect and reconnect |
-| `agent_id`                | Agent that reconnected                        |
-| `job_id`                  | Job that was recovered                        |
-| `buffered_messages_count` | Messages buffered during outage               |
+| Field                     | Description                                                               |
+| ------------------------- | ------------------------------------------------------------------------- |
+| `recovery_duration`       | Milliseconds between disconnect and reconnect                             |
+| `agent_id`                | Agent that reconnected                                                    |
+| `job_id`                  | Job that was recovered                                                    |
+| `run_id`                  | Run that the job belongs to                                               |
+| `buffered_messages_count` | Always `0`: the orchestrator does not count the agent's buffered messages |
 
 ### Non-recoverable jobs
 
 When the grace period expires and the agent has not reconnected:
 
-- Job is permanently failed with: "Job failed: agent lost during orchestrator restart (recovery timeout exceeded)"
+- Job is permanently failed with: "Job failed: agent disconnected and did not reconnect within the recovery window"
 - Partial logs (received before the outage) are preserved in the execution report
-- The scaler is notified to avoid spinning up replacement agents for dead jobs
 - The stale run detector handles any remaining cleanup
 
 ### Gap markers in logs
@@ -138,10 +135,8 @@ If buffer overflow occurred, the marker includes the count of dropped lines:
 --- Orchestrator offline for 120s. Replaying 0 buffered events and 5000 buffered log lines. 2847 log lines dropped due to buffer overflow. ---
 ```
 
-### Interaction with scaler
+### Jobs left in recovery at startup
 
-- When a recovery timer expires, the `onRecoveryTimeout` callback notifies the scaler
-- The scaler avoids spinning up replacement agents for jobs that are in recovery or have timed out
-- On orchestrator startup, orphaned `recovering` jobs are cleaned up before the scaler begins normal operation
+When the orchestrator starts, it fails each job that the previous instance left in `recovering`. The error message is "Job failed: orchestrator restarted during recovery (recovery state lost)".
 
 For the full technical protocol, see the [Agent reconnection and job recovery](../../architecture/clustering/agent-reconnection.md) architecture document.

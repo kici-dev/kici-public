@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { InventoryLifecycleClass } from '@kici-dev/engine';
 import { AgentRegistry, BUSY_HOLD_MAX_MS, BusyHoldOutcome } from './registry.js';
 import { mockWs } from '../__test-helpers__/mock-ws.js';
 import { hasContainerRuntime } from '../scaler/agent-fit.js';
@@ -96,7 +97,7 @@ describe('AgentRegistry', () => {
         expect.objectContaining({
           agentId: 'a1',
           tokenId: 'tok1',
-          lifecycleClass: 'static',
+          lifecycleClass: InventoryLifecycleClass.enum.static,
           labels: ['role:web'],
           hostname: 'web-01',
           platform: 'linux',
@@ -154,7 +155,7 @@ describe('AgentRegistry', () => {
       reg.register('a1', mockWs(), ['linux']);
       await Promise.resolve();
       expect(store.upsert).toHaveBeenCalledWith(
-        expect.objectContaining({ lifecycleClass: 'ephemeral' }),
+        expect.objectContaining({ lifecycleClass: InventoryLifecycleClass.enum.ephemeral }),
       );
     });
 

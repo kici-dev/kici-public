@@ -45,12 +45,13 @@ Call `ctx.attestProvenance({ subject })` from a step after you have produced the
 artifact:
 
 ```typescript
-import { workflow, job, step } from '@kici-dev/sdk';
+import { workflow, job, step, push } from '@kici-dev/sdk';
 
 export default workflow('release', {
-  on: { push: { branches: ['main'] } },
+  on: push({ branches: ['main'] }),
   jobs: [
     job('publish', {
+      runsOn: 'linux',
       steps: [
         step('build', async (ctx) => {
           await ctx.$`npm pack`;
@@ -59,7 +60,11 @@ export default workflow('release', {
           const result = await ctx.attestProvenance({
             subject: { name: 'my-pkg-1.2.3.tgz', path: 'my-pkg-1.2.3.tgz' },
           });
-          ctx.log.info(`Attestation stored at ${result.storageKey}`);
+          ctx.log.info(
+            result.deferred
+              ? `Attestation deferred for ${result.subjectDigest}`
+              : `Attestation stored at ${result.storageKey}`,
+          );
         }),
       ],
     }),
@@ -83,7 +88,12 @@ path or a precomputed digest:
 
 The identity token is fetched and masked in logs automatically — you never
 handle it. The call returns `{ storageKey, subjectDigest, bundleMediaType }`
-identifying the stored bundle. `ctx.attestProvenance` builds on the run's OIDC
+identifying the stored bundle. When the orchestrator cannot mint the identity
+token right then, the call returns `{ deferred: true, subjectDigest, statementHash }`
+instead. The job stays green, and the orchestrator completes the attestation later
+(see [deferred attestations](../architecture/security/provenance.md#deferred-attestations-attest-later)).
+
+`ctx.attestProvenance` builds on the run's OIDC
 identity token; to mint that token yourself and exchange it with Cloudsmith,
 AWS, or any OIDC-federated service, see
 [Workload identity with OIDC](./oidc.md).

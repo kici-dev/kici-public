@@ -83,6 +83,8 @@ To move a source to the attached org:
 
 `source update --org` with an org other than the attached one still succeeds, and prints a warning on stderr. Moving a source to another org takes an unscoped admin token: a token scoped to the source with `--routing-key` is refused with `403`, as it is for `--github-url`.
 
+**Generic sources in a cluster:** a generic source that you add, change or remove on one peer reaches every other peer without a restart. Each peer counts the changes it applies in `kici_orch_generic_source_changes_applied_total`, with the label `action="upsert"` or `action="remove"`. A peer whose count stays at zero after a change on another peer does not receive the source changes.
+
 **Secret input modes** (for private keys and webhook secrets — the manual path):
 
 | Mode                 | Example                             |

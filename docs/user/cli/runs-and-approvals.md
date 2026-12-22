@@ -433,7 +433,7 @@ What changes in direct mode:
 
 Direct mode leaves runs routed through the Platform unchanged. Run `kici disconnect` to forget the saved orchestrator, and `kici doctor` to see which target is active.
 
-For executing workflow steps on your own machine without an orchestrator (no scaler, agents, or environments), use [`kici run <event> --local`](#kici-run-event---local).
+To execute workflow steps on your own machine, with no orchestrator to deploy, use [`kici run <event> --local`](#kici-run-event---local).
 
 #### Fresh repos (no GitHub remote)
 
@@ -752,7 +752,8 @@ When `--json` is set on any of these commands, `kici` emits only the JSON
 document on stdout — the `kici v<version>` banner is suppressed — so the output
 is safe to pipe into `jq` or `JSON.parse`. The same holds for the other
 `--json` commands (`kici run remote --json`, `kici workflows list --json`) and
-for `--quiet`.
+for `--quiet`. `kici fixture` without `--output` and `kici docs llm` without
+`--out` also print no banner, because their result goes to stdout.
 
 ### kici reject
 

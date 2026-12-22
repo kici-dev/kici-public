@@ -36,6 +36,7 @@ import {
   SCHEMA_VERSION,
 } from '@kici-dev/engine';
 import { AgentJobFailedError } from '../cache/agent-job-failed-error.js';
+import { BuildCoordinator } from '../cache/build-coordinator.js';
 import {
   processWebhook,
   anyTriggerHasPathPatterns,
@@ -264,6 +265,32 @@ function matchingLockFile() {
       }),
     ],
   });
+}
+
+function lockFileWithContentHash(contentHash: string) {
+  const base = matchingLockFile();
+  return { ...base, workflows: [{ ...base.workflows[0], contentHash }] };
+}
+
+/** A source cache that misses every lookup, so the workflow needs a build job. */
+function createMissingSourceCache() {
+  return {
+    has: vi.fn().mockResolvedValue(false),
+    getUrl: vi.fn(),
+    getUploadUrl: vi.fn().mockResolvedValue('https://s3.example.com/upload'),
+    get: vi.fn(),
+    store: vi.fn(),
+    remove: vi.fn(),
+  };
+}
+
+function createBuildFailureTracker() {
+  return {
+    ...mockExecutionTracker(),
+    failRun: vi.fn().mockResolvedValue(undefined),
+    onBuildFailed: vi.fn().mockResolvedValue(undefined),
+    onBuildFailedBeforeTracking: vi.fn().mockResolvedValue(undefined),
+  };
 }
 
 function noMatchLockFile() {
@@ -1504,14 +1531,8 @@ describe('processWebhook', () => {
     };
     const mockAgentRegistry = createMockAgentRegistry([]); // No agents
 
-    const base = matchingLockFile();
-    const lockFile = {
-      ...base,
-      workflows: [{ ...base.workflows[0], contentHash: 'test-hash' }],
-    };
-
     const deps = createDeps({
-      lockFileCache: createMockLockFileCache(lockFile) as any,
+      lockFileCache: createMockLockFileCache(lockFileWithContentHash('test-hash')) as any,
       sourceCache: mockSourceCache as any,
       agentRegistry: mockAgentRegistry as any,
     });
@@ -1535,14 +1556,8 @@ describe('processWebhook', () => {
       remove: vi.fn(),
     };
 
-    const base = matchingLockFile();
-    const lockFile = {
-      ...base,
-      workflows: [{ ...base.workflows[0], contentHash: 'test-hash' }],
-    };
-
     const deps = createDeps({
-      lockFileCache: createMockLockFileCache(lockFile) as any,
+      lockFileCache: createMockLockFileCache(lockFileWithContentHash('test-hash')) as any,
       sourceCache: mockSourceCache as any,
     });
     await processWebhook(basePrInfo(), deps);
@@ -1572,14 +1587,8 @@ describe('processWebhook', () => {
     };
     const mockAgentRegistry = createMockAgentRegistry([{ platform: 'linux', arch: 'x64' }]);
 
-    const base = matchingLockFile();
-    const lockFile = {
-      ...base,
-      workflows: [{ ...base.workflows[0], contentHash: 'content-hash-123' }],
-    };
-
     const deps = createDeps({
-      lockFileCache: createMockLockFileCache(lockFile) as any,
+      lockFileCache: createMockLockFileCache(lockFileWithContentHash('content-hash-123')) as any,
       sourceCache: mockSourceCache as any,
       buildCoordinator: mockBuildCoordinator as any,
       pendingBuilds: mockPendingBuilds as any,
@@ -2071,14 +2080,6 @@ describe('processWebhook', () => {
     // makes runBuildJob call failRun with a build_coordination init_failure on
     // the run row onExecutionStarted just inserted.
     const buildRejectReason = 'Builder backend unavailable';
-    const mockSourceCache = {
-      has: vi.fn().mockResolvedValue(false),
-      getUrl: vi.fn(),
-      getUploadUrl: vi.fn().mockResolvedValue('https://s3.example.com/upload'),
-      get: vi.fn(),
-      store: vi.fn(),
-      remove: vi.fn(),
-    };
     const mockBuildCoordinator = {
       ensureBuild: vi.fn().mockImplementation(async (_key: string, cb: () => Promise<void>) => {
         await cb();
@@ -2092,22 +2093,13 @@ describe('processWebhook', () => {
       }
       return { status: 'dispatched', agentId: 'agent-1', jobId: 'j1' };
     });
-    const mockTracker = {
-      ...mockExecutionTracker(),
-      failRun: vi.fn().mockResolvedValue(undefined),
-      onBuildFailed: vi.fn().mockResolvedValue(undefined),
-      onBuildFailedBeforeTracking: vi.fn().mockResolvedValue(undefined),
-    };
-
-    const base = matchingLockFile();
-    const lockFile = {
-      ...base,
-      workflows: [{ ...base.workflows[0], contentHash: 'content-hash-build-coord' }],
-    };
+    const mockTracker = createBuildFailureTracker();
 
     const deps = createDeps({
-      lockFileCache: createMockLockFileCache(lockFile) as any,
-      sourceCache: mockSourceCache as any,
+      lockFileCache: createMockLockFileCache(
+        lockFileWithContentHash('content-hash-build-coord'),
+      ) as any,
+      sourceCache: createMissingSourceCache() as any,
       buildCoordinator: mockBuildCoordinator as any,
       agentRegistry: mockAgentRegistry as any,
       dispatcher: mockDispatcher as any,
@@ -2139,14 +2131,6 @@ describe('processWebhook', () => {
     // ensureBuild throws BEFORE onExecutionStarted, so recordBuildFailure routes
     // through onBuildFailedBeforeTracking, which must carry the init_failure too.
     const coordinatorError = new Error('Build coordinator timed out after 30s');
-    const mockSourceCache = {
-      has: vi.fn().mockResolvedValue(false),
-      getUrl: vi.fn(),
-      getUploadUrl: vi.fn().mockResolvedValue('https://s3.example.com/upload'),
-      get: vi.fn(),
-      store: vi.fn(),
-      remove: vi.fn(),
-    };
     const mockBuildCoordinator = {
       ensureBuild: vi.fn().mockImplementation(async () => {
         // Reject without invoking the inner callback so onExecutionStarted is
@@ -2155,22 +2139,13 @@ describe('processWebhook', () => {
       }),
     };
     const mockAgentRegistry = createMockAgentRegistry([{ platform: 'linux', arch: 'x64' }]);
-    const mockTracker = {
-      ...mockExecutionTracker(),
-      failRun: vi.fn().mockResolvedValue(undefined),
-      onBuildFailed: vi.fn().mockResolvedValue(undefined),
-      onBuildFailedBeforeTracking: vi.fn().mockResolvedValue(undefined),
-    };
-
-    const base = matchingLockFile();
-    const lockFile = {
-      ...base,
-      workflows: [{ ...base.workflows[0], contentHash: 'content-hash-coord-timeout' }],
-    };
+    const mockTracker = createBuildFailureTracker();
 
     const deps = createDeps({
-      lockFileCache: createMockLockFileCache(lockFile) as any,
-      sourceCache: mockSourceCache as any,
+      lockFileCache: createMockLockFileCache(
+        lockFileWithContentHash('content-hash-coord-timeout'),
+      ) as any,
+      sourceCache: createMissingSourceCache() as any,
       buildCoordinator: mockBuildCoordinator as any,
       agentRegistry: mockAgentRegistry as any,
       executionTracker: mockTracker as any,
@@ -2188,6 +2163,47 @@ describe('processWebhook', () => {
       category: InitFailureCategory.enum.build_coordination,
     });
     expect((initFailureArg as { message: string }).message).toContain(coordinatorError.message);
+  });
+
+  it('fails the tracked run when the build timeout fires while the run row is being written', async () => {
+    // fails-when: recordBuildFailure reads buildJobTrackedEarly before the build
+    // closure's onExecutionStarted settles — it then inserts the run a second
+    // time (a duplicate key in production) and the run never turns terminal.
+    // breaks-if-wrong: a coordinator rejection without the closure ever running
+    // must still take onBuildFailedBeforeTracking (the test above).
+    const mockDispatcher = createMockDispatcher();
+    mockDispatcher.dispatch = vi.fn().mockResolvedValue({
+      status: 'dispatched',
+      agentId: 'agent-1',
+      jobId: 'build-job-1',
+    });
+    const mockTracker = {
+      ...createBuildFailureTracker(),
+      onExecutionStarted: vi.fn().mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }),
+    };
+
+    const deps = createDeps({
+      lockFileCache: createMockLockFileCache(
+        lockFileWithContentHash('content-hash-mid-tracking-timeout'),
+      ) as any,
+      sourceCache: createMissingSourceCache() as any,
+      buildCoordinator: new BuildCoordinator({ timeoutMs: 1 }),
+      agentRegistry: createMockAgentRegistry([{ platform: 'linux', arch: 'x64' }]) as any,
+      dispatcher: mockDispatcher as any,
+      executionTracker: mockTracker as any,
+    });
+
+    await processWebhook(basePrInfo(), deps);
+
+    expect(mockTracker.onExecutionStarted).toHaveBeenCalledTimes(1);
+    expect(mockTracker.onBuildFailedBeforeTracking).not.toHaveBeenCalled();
+    expect(mockTracker.onBuildFailed).toHaveBeenCalledTimes(1);
+    expect(mockTracker.onBuildFailed.mock.calls[0]?.[1]).toMatchObject({
+      scope: 'run',
+      category: InitFailureCategory.enum.build_coordination,
+    });
   });
 
   // -- Registration extraction tests --

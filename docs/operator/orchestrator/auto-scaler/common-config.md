@@ -53,7 +53,7 @@ scalers:
     orchestratorUrl: 'ws://...' # Optional. URL for spawned agents to connect back to.
     warmPool: # Optional. Warm pool configuration.
       enabled: false # Enable warm pool for this scaler. Default: false.
-      size: 0 # Number of idle agents to maintain. Default: 0.
+      size: 0 # Number of ready agents to keep for each label set. Default: 0.
       idleTimeoutSeconds: 300 # Seconds before an idle agent ABOVE size is destroyed. Default: 300 (5 min).
     mandatoryLabels: # Optional. Labels a job MUST declare in runsOn to land on this scaler. Default: [].
       - gpu
@@ -149,7 +149,7 @@ In addition to the agent-count cap (`maxAgents` per-scaler, `globalMaxAgents` pe
 
 | Cap                 | Scope                                                      | Use it for                                                                                                              |
 | ------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `resourceCap`       | One scaler entry                                           | Stop a single label set from monopolising the host (e.g. cap GPU scaler at `maxCpu: 8`).                                |
+| `resourceCap`       | One scaler entry                                           | Stop a single scaler from monopolising the host (e.g. cap GPU scaler at `maxCpu: 8`).                                   |
 | `globalResourceCap` | Whole orchestrator process                                 | Cap the orchestrator's total resource budget across all scalers.                                                        |
 | `machinePools`      | Multiple orchestrators / scalers on the same physical host | Coordinate caps across processes via a file-backed ledger. Two scalers referencing the same pool name share one budget. |
 
@@ -270,7 +270,7 @@ scalers:
     maxAgents: 20
     warmPool:
       enabled: true
-      size: 5 # agents kept ready
+      size: 5 # agents kept ready for each label set
       idleTimeoutSeconds: 300 # destroy an agent above that number after 5 minutes
     labelSets:
       - labels: ['linux', 'container']
@@ -286,7 +286,7 @@ scalers:
 Ready agents count toward the scaler's `maxAgents` and the orchestrator's `globalMaxAgents`, so leave room for on-demand spawns:
 
 ```
-maxAgents = 20, warmPool.size = 5
+maxAgents = 20, warmPool.size = 5, one label set
 => 15 slots available for on-demand spawns
 ```
 
@@ -296,7 +296,9 @@ If a cap is reached, the pool stops filling and jobs queue as usual (see [At-cap
 
 A ready agent holds its slot until a job takes it. Some jobs cannot use a ready agent: a job that asks for different resources, or one that brings its own container image when the ready agent has no container runtime. Such a job needs a slot of its own. If you set `size` to the same value as a cap, there is no slot left, and the job queues until it expires. The orchestrator does not destroy a ready agent to make room. So leave room below every cap for these jobs, the same way you leave room for on-demand spawns.
 
-`size` counts agents **per orchestrator**, the same way `maxAgents` does. Each orchestrator keeps its own `size` agents ready, so a fleet of three orchestrators with `size: 5` keeps 15 agents ready in total. Set `size` against what one orchestrator should hold, not the fleet.
+`size` counts agents **per label set**. A scaler with two label sets and `size: 5` keeps 5 agents ready for each, 10 in total.
+
+`size` also counts agents **per orchestrator**, the same way `maxAgents` does. Each orchestrator keeps its own `size` agents ready, so a fleet of three orchestrators with `size: 5` keeps 15 agents ready for each label set. Set `size` against what one orchestrator should hold, not the fleet.
 
 A warm pool holds `size` agents for as long as it is enabled. On a cloud backend those agents cost money continuously, whether or not a job uses them. Set `size: 0` to release them.
 
@@ -459,7 +461,7 @@ The spawned agent receives:
 
 This is useful for runtime configuration like proxy settings that may change without restarting the orchestrator (SIGHUP reload does not re-read process environment -- restart required for new `KICI_AGENT_ENV_` values).
 
-**Backend support:** All three backends (bare-metal, container, Firecracker) support `KICI_AGENT_ENV_` forwarding with the same prefix-stripping and yaml-wins precedence. The Firecracker backend transports the merged env via MMDS (per-key under `meta-data/kici-env/`) and enforces a per-VM 32 KiB total budget on the orchestrator side; vars exceeding the budget or carrying non-POSIX-safe key names are skipped with a `firecracker-backend` warning log (visible in `<deployment-slug>-orchestrator-*-*.log`).
+**Backend support:** The backends that start agents themselves (bare-metal, container, Firecracker) support `KICI_AGENT_ENV_` forwarding with the same prefix-stripping and yaml-wins precedence. The Firecracker backend transports the merged env via MMDS (per-key under `meta-data/kici-env/`) and enforces a per-VM 32 KiB total budget on the orchestrator side. Vars exceeding the budget or carrying non-POSIX-safe key names are skipped with a `firecracker-backend` warning log (visible in `<deployment-slug>-orchestrator-*-*.log`). An event scaler starts no agent itself, so it forwards nothing: set the variables in your provisioning workflow.
 
 ## Network policy
 

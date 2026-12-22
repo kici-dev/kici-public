@@ -98,7 +98,9 @@ WebSocket. All of those connections register cleanly.
 
 The dashboard's `/orgs/:customerId/infrastructure` listing dedupes
 server-side by `cluster_name`, so even with N sibling connections
-the operator sees **one card per logical cluster identity**. Per-orch
+the operator sees **one card per logical cluster identity**. The card
+lists the routing keys of every connected sibling, because a sibling
+registers only the sources it can serve. Per-orch
 panels addressed by URL segment
 (`/orgs/:customerId/infrastructure/:clusterName/...`) resolve to any
 connected sibling — every sibling shares the same orchestrator state

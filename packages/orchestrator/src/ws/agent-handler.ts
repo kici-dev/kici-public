@@ -40,6 +40,7 @@ import {
   reservedEventNamePrefix,
   ScaleDownReason,
   StepApprovalOutcome,
+  InventoryLifecycleClass,
 } from '@kici-dev/engine';
 import type { RateLimiterConfig, AttestationVerifyStatus } from '@kici-dev/engine';
 import { provenanceStorageKey } from '@kici-dev/engine/provenance/bundle';
@@ -168,8 +169,9 @@ type AuthState = {
  * class. Any other value (including `undefined` under `agentAuth: 'none'`)
  * maps to `null`, the GC-able default class.
  */
-function toLifecycleClass(agentType: string | undefined): 'static' | 'ephemeral' | null {
-  return agentType === 'static' || agentType === 'ephemeral' ? agentType : null;
+function toLifecycleClass(agentType: string | undefined): InventoryLifecycleClass | null {
+  const parsed = InventoryLifecycleClass.safeParse(agentType);
+  return parsed.success ? parsed.data : null;
 }
 
 /**

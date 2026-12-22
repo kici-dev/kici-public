@@ -172,6 +172,29 @@ describe('version banner', () => {
     },
     SPAWN_TIMEOUT_MS,
   );
+
+  it(
+    'keeps a piped kici fixture stdout to the fixture JSON alone',
+    () => {
+      // execSync pipes stdout, so the logger picks its JSON format here.
+      const result = runCli('fixture push');
+      expect(result.exitCode).toBe(0);
+      // fails-when: the banner or a JSON log envelope shares stdout with the fixture
+      expect((JSON.parse(result.stdout) as { ref?: string }).ref).toBe('refs/heads/main');
+    },
+    SPAWN_TIMEOUT_MS,
+  );
+
+  it(
+    'keeps a piped kici docs llm stdout to the bundle alone',
+    () => {
+      const result = runCli('docs llm');
+      expect(result.exitCode).toBe(0);
+      // fails-when: the banner is the first line of the piped bundle
+      expect(result.stdout.startsWith('# KiCI')).toBe(true);
+    },
+    SPAWN_TIMEOUT_MS,
+  );
 });
 
 describe('run remote --approve-all / --yes option wiring', () => {

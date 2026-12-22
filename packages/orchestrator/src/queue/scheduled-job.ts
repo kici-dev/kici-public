@@ -8,8 +8,9 @@
  * in queue/cleanup.ts and secrets/cleanup.ts do.
  *
  * `triggerNow()` forces one off-cadence tick (for the admin
- * `/api/v1/admin/scheduled-jobs/:name/trigger` endpoint and tests). It does
- * NOT reset the interval timer.
+ * `/api/v1/admin/scheduled-jobs/:name/trigger` endpoint and tests). The tick
+ * starts after any tick already in flight, so it sees every write made before
+ * the call. It does NOT reset the interval timer.
  */
 import { z } from 'zod';
 import type { Kysely } from 'kysely';
@@ -64,7 +65,10 @@ export interface OrchestratorScheduledJobHandle {
   readonly name: OrchestratorScheduledJobName;
   /** Clears the interval. Safe to call multiple times. */
   stop(): void;
-  /** Force one off-cadence tick and return its outcome, success or failure. */
+  /**
+   * Force one off-cadence tick and return its outcome, success or failure. The
+   * tick starts after any tick already in flight.
+   */
   triggerNow(): Promise<{ ok: boolean; durationMs: number; error?: string }>;
 }
 
@@ -200,6 +204,9 @@ export function registerOrchestratorScheduledJob(
       handleRegistry.delete(opts.name);
     },
     async triggerNow() {
+      // A tick already in flight may have read its input before this call, so
+      // the caller gets a fresh tick that starts after it.
+      if (inFlight) await inFlight;
       return runOnce();
     },
   };

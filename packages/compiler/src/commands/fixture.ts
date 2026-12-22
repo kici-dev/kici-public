@@ -130,7 +130,8 @@ export async function fixtureCommand(event: string, options: FixtureOptions): Pr
       await writeFile(options.output, json, 'utf-8');
       logger.info(pc.green(`Fixture written to ${options.output}`));
     } else {
-      logger.info(json);
+      // When stdout is not a TTY, the logger would wrap the fixture in a JSON log envelope.
+      process.stdout.write(`${json}\n`);
     }
   } catch (error) {
     if (error instanceof Error) {

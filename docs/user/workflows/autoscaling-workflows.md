@@ -119,7 +119,7 @@ Read the chain, because the symptom sits far from the cause:
 1. The scaler emits `kici.scaler.scale-up` and reserves a claim for the new agent.
 2. The provisioning workflow matches, and its context holds the run for approval.
 3. No instance boots, so no agent registers against the claim.
-4. The event-provision reaper reaps the stranded claim once it expires.
+4. After the spawn timeout (5 minutes by default), the orchestrator tears the stranded provision down with the reason `spawn-timeout`.
 5. The queued jobs wait, and you see agents that never appear.
 
 Nothing in that chain reports "waiting for an approval" at the fleet level. Check the [approval queue](../dashboard/contexts-and-secrets.md#approval-queue): it lists the held run, names the context that holds it, and gives the reason. The run-detail page shows the same hold under its approval block, and `kici runs show <run-id>` prints it from the terminal.

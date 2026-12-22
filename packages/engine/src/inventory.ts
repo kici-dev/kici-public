@@ -16,9 +16,9 @@ export const HostPropertyValue = z.union([z.string(), z.number(), z.boolean()]);
 export type HostPropertyValue = z.infer<typeof HostPropertyValue>;
 
 /**
- * Lifecycle class of a roster host. Mirrors the orchestrator's `LifecycleClass`
- * (the auth token's `agent_type` snapshot): `static` hosts persist and alarm on
- * absence; `ephemeral` hosts are GC'd past their ttl.
+ * Lifecycle class of a roster host: the auth token's `agent_type` snapshot,
+ * stored in the orchestrator's `host_roster.lifecycle_class`. `static` hosts
+ * persist and alarm on absence; `ephemeral` hosts are GC'd past their ttl.
  */
 export const InventoryLifecycleClass = z.enum(['static', 'ephemeral']);
 export type InventoryLifecycleClass = z.infer<typeof InventoryLifecycleClass>;

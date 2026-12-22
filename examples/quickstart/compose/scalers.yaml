@@ -37,4 +37,4 @@ scalers:
       - 'host.docker.internal:host-gateway'
     labelSets:
       - labels: [linux, container]
-        image: quay.io/kici-dev/kici-agent:0.30.0@sha256:9cc6cc59df4b124cb9d79a953b68e646cd85b2e53a81e89a66221e9d5a3f93cf
+        image: quay.io/kici-dev/kici-agent:0.31.0@sha256:45c8f150b587110e4b640db04f6bfd1106af1c90fa53af890a147e874a5ca0ac

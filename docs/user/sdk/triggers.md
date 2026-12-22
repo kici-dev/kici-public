@@ -818,7 +818,7 @@ export default workflow('nightly', {
     job('build', {
       runsOn: 'default',
       run: async (ctx) => {
-        ctx.log(`mode = ${ctx.dispatchInputs.mode}`); // "full" on every fire
+        ctx.log.info(`mode = ${ctx.dispatchInputs.mode}`); // "full" on every fire
       },
     }),
   ],

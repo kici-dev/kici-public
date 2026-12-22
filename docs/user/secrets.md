@@ -67,7 +67,7 @@ Two cross-cutting flags help every mode:
 - `--confirm-fingerprint <hex>` — pre-compute SHA-256 of the value and pass it. The CLI rejects the call if the value's fingerprint doesn't match. Catches paste corruption.
 - `--dry-run` — parse and validate the value, print `[dry-run] would set <key> in scope <scope> sha256=<hex>`, exit without writing.
 
-`kici-admin variable set` uses the same flags for non-encrypted variables, plus `--locked` to mark a variable as immutable from subsequent dashboard writes.
+`kici-admin variable set` uses the same flags for non-encrypted variables, plus `--locked` to stop a per-source override from replacing the variable.
 
 A full reference of input modes — including the default-mode resolution rules and the security trade-offs of each — lives in [Dashboard-write policy → CLI input modes](../operator/security/dashboard-write-policy.md#cli-input-modes-for-the-plaintext-path).
 
@@ -76,7 +76,7 @@ A full reference of input modes — including the default-mode resolution rules 
 Use `ctx.secrets.get(key)` to retrieve a secret value. The method is async to support process-level step isolation in future versions.
 
 ```typescript
-import { workflow, job, step } from '@kici-dev/sdk';
+import { workflow, job, step, push } from '@kici-dev/sdk';
 
 export default workflow('deploy', {
   on: [push({ branches: ['main'] })],
@@ -103,7 +103,7 @@ When you need a secret available as an environment variable for shell commands (
 
 ```typescript
 step('run-tool', async (ctx) => {
-  // Injects MY_API_KEY into process.env for this step only
+  // Injects MY_API_KEY into process.env
   await ctx.secrets.expose('MY_API_KEY');
 
   // Now child processes can read it from the environment
@@ -111,7 +111,7 @@ step('run-tool', async (ctx) => {
 });
 ```
 
-`expose()` sets `process.env[key]` to the secret value. This is scoped to the step's child process -- it does not leak to other steps or jobs.
+`expose()` sets `process.env[key]` to the secret value. The variable stays set for the rest of the job, so later steps and their child processes can read it too. It does not reach other jobs. Delete `process.env[key]` at the end of the step when a later step must not see the value.
 
 ## Checking secret existence
 

@@ -295,10 +295,7 @@ Create a step with a run function or with typed outputs.
 function step(name: string, run: StepRunFn): Step;
 
 // Full form (with outputs)
-function step<TOutputs extends OutputSchema>(
-  name: string,
-  options: StepOptions<TOutputs>,
-): Step<TOutputs>;
+function step<TResult>(name: string, options: StepOptions<TResult>): Step<TResult>;
 ```
 
 **Simple form:**
@@ -517,7 +514,11 @@ const build = job('build', {
 const compile = job('compile', {
   runsOn: 'linux',
   init: { apt: { packages: ['make', 'libssl-dev'] } },
-  steps: [step('make', async (ctx) => ctx.$`make`)],
+  steps: [
+    step('make', async (ctx) => {
+      await ctx.$`make`;
+    }),
+  ],
 });
 ```
 
@@ -609,14 +610,14 @@ const deploy = job({
 
 Steps have three output tiers:
 
-| Tier | Syntax                         | Naming           | TypeScript Type       | Zod Validation |
-| ---- | ------------------------------ | ---------------- | --------------------- | -------------- |
-| 1    | Bare function                  | Auto (`step-N`)  | Inferred return type  | No             |
-| 2    | `step(name, fn)` or `step(fn)` | Explicit or auto | Inferred return type  | No             |
-| 3    | `step(name, { outputs, run })` | Explicit or auto | Inferred + Zod schema | Yes (runtime)  |
+| Tier | Syntax                              | Naming           | TypeScript Type       | Zod Validation |
+| ---- | ----------------------------------- | ---------------- | --------------------- | -------------- |
+| 1    | Bare function                       | Auto (`step-N`)  | Inferred return type  | No             |
+| 2    | `step(name, { run })` or `step(fn)` | Explicit or auto | Inferred return type  | No             |
+| 3    | `step(name, { outputs, run })`      | Explicit or auto | Inferred + Zod schema | Yes (runtime)  |
 
 ```typescript
-import { z } from '@kici-dev/sdk';
+import { step, z } from '@kici-dev/sdk';
 
 // Tier 3: step with Zod outputs (validated at runtime)
 const build = step('build', {
@@ -728,11 +729,13 @@ Steps and jobs can access outputs from preceding steps/jobs using two patterns.
 **Within-job output chaining:**
 
 ```typescript
-const buildStep = step('build', async (ctx) => {
-  return { version: '2.0.0' };
+const buildStep = step('build', {
+  run: async (ctx) => {
+    return { version: '2.0.0' };
+  },
 });
 
-const lint = async (ctx) => {
+const lint = async (ctx: StepContext) => {
   return { warnings: 0 };
 };
 
@@ -746,7 +749,7 @@ const pipeline = job('pipeline', {
       const version = buildStep.result.version;
 
       // Pattern 2: ctx.outputsOf() for Step or bare function references
-      const lintOutputs = ctx.outputsOf(lint);
+      const lintOutputs = ctx.outputsOf<{ warnings: number }>(lint);
       console.log(lintOutputs.warnings); // 0
     }),
   ],
@@ -907,6 +910,7 @@ When an upstream's terminal status is **not** in the edge's set, the downstream 
 
 ```typescript
 job('report', {
+  runsOn: 'linux',
   needs: [{ name: 'probe', when: 'always' }],
   run: async (ctx) => {
     if (ctx.needs.probe.status === 'failed') await fileIncident(ctx.needs.probe.result);

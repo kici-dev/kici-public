@@ -7,11 +7,15 @@
  * - Restores the original package.json afterward
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { registerRestore, unregisterRestore } from '../../../hack/lib/restore-on-exit.mjs';
+import {
+  registerRestore,
+  replaceFileSync,
+  unregisterRestore,
+} from '../../../hack/lib/restore-on-exit.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const kiciPkgPath = resolve(__dirname, '..', 'package.json');
@@ -52,7 +56,7 @@ if (kiciPkg.publishConfig?.registry) {
 // --frozen-lockfile install. Register the original before pinning so an
 // unexpected exit still rewrites it.
 registerRestore(kiciPkgPath, original);
-writeFileSync(kiciPkgPath, JSON.stringify(kiciPkg, null, 2) + '\n');
+replaceFileSync(kiciPkgPath, JSON.stringify(kiciPkg, null, 2) + '\n');
 
 // Default to npmjs.org. A publish to another registry sets
 // KICI_PUBLISH_REGISTRY explicitly. The npm_config_registry fallback is
@@ -110,6 +114,6 @@ try {
 } finally {
   // Always restore the original package.json (in-band), and drop it from the
   // exit-safety-net set so a later flush doesn't redundantly rewrite it.
-  writeFileSync(kiciPkgPath, original);
+  replaceFileSync(kiciPkgPath, original);
   unregisterRestore(kiciPkgPath);
 }

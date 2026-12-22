@@ -13,15 +13,15 @@ The Firecracker backend provisions agents as ephemeral KVM-backed microVMs. Each
 
 ### What isolates one job from another
 
-Three mechanisms, each covering a boundary the others do not:
+Each mechanism below covers a boundary the others do not:
 
 - **The KVM boundary.** Each job runs in its own microVM with its own kernel. A
   job cannot read another job's memory or filesystem.
 - **Bridge port isolation.** Every VM's TAP device is enslaved to the bridge
   with `isolated on`, so a VM can reach the gateway — and through it, the
   internet — but cannot reach another VM on the same bridge. Without it, VM
-  traffic is switched at layer 2 and no packet filter ever sees it. The
-  orchestrator refuses to start if the host kernel rejects the flag.
+  traffic is switched at layer 2 and no packet filter ever sees it. If
+  the host kernel rejects the flag, every VM spawn on that host fails.
 - **The nftables chain.** Per-VM rules matching the VM's own address deny
   RFC1918 ranges and the cloud-metadata address, and apply the label set's
   [`networkPolicy`](./common-config.md). They sit ahead of the host baseline,

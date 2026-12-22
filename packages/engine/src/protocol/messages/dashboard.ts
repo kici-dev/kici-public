@@ -777,7 +777,6 @@ export const manualScheduleRequestSchema = z.object({
   triggeredByAgentLabel: z.string().nullable().optional(),
 });
 
-/** Response to a manual schedule trigger request. */
 const manualScheduleResponseSchema = z.object({
   type: z.literal('run.manual_schedule.response'),
   requestId: z.string(),
@@ -807,7 +806,6 @@ export const runCancelRequestSchema = z.object({
   force: z.boolean().optional(),
 });
 
-/** Response to a cancel request. */
 const runCancelResponseSchema = z.object({
   type: z.literal('run.cancel.response'),
   requestId: z.string(),
@@ -1332,7 +1330,6 @@ const contextTestAccessSetResponseSchema = z.object({
   error: z.string().optional(),
 });
 
-/** Delete a context. */
 export const contextDeleteRequestSchema = z.object({
   type: z.literal('dashboard.contexts.delete'),
   requestId: z.string(),
@@ -1358,7 +1355,6 @@ const contextDeleteResponseSchema = z.object({
 
 // -- Context variables --
 
-/** List variables for a context. */
 export const contextVarsListRequestSchema = z.object({
   type: z.literal('dashboard.contexts.variables.list'),
   requestId: z.string(),
@@ -1407,7 +1403,6 @@ const contextVarSetResponseSchema = z.object({
   error: z.string().optional(),
 });
 
-/** Delete a variable from a context. */
 export const contextVarDeleteRequestSchema = z.object({
   type: z.literal('dashboard.contexts.variables.delete'),
   requestId: z.string(),
@@ -1493,7 +1488,6 @@ export const contextBindingEntrySchema = z.object({
 });
 export type ContextBindingEntry = z.infer<typeof contextBindingEntrySchema>;
 
-/** List bindings for a context. */
 export const contextBindingsListRequestSchema = z.object({
   type: z.literal('dashboard.contexts.bindings.list'),
   requestId: z.string(),
@@ -1680,11 +1674,9 @@ export const contextHistoryResponseSchema = z.object({
  */
 export { HeldRunStatus } from '../../context/held-run-status.js';
 
-/** Queue type for held runs. */
 export const HeldRunQueueType = z.enum(['context', 'security']);
 export type HeldRunQueueType = z.infer<typeof HeldRunQueueType>;
 
-/** List held runs. */
 export const heldRunsListRequestSchema = z.object({
   type: z.literal('dashboard.held-runs.list'),
   requestId: z.string(),
@@ -1773,7 +1765,6 @@ const heldRunsListResponseSchema = z.object({
   error: z.string().optional(),
 });
 
-/** Approve a held run. */
 export const heldRunApproveRequestSchema = z.object({
   type: z.literal('dashboard.held-runs.approve'),
   requestId: z.string(),
@@ -1799,7 +1790,6 @@ const heldRunApproveResponseSchema = z.object({
   error: z.string().optional(),
 });
 
-/** Reject a held run. */
 export const heldRunRejectRequestSchema = z.object({
   type: z.literal('dashboard.held-runs.reject'),
   requestId: z.string(),
@@ -2218,7 +2208,6 @@ export const registrationDeleteRequestSchema = z.object({
   cancelActiveRuns: z.boolean().optional(),
 });
 
-/** Response to a registration delete request. */
 const registrationDeleteResponseSchema = z.object({
   type: z.literal('dashboard.registration.delete.result'),
   requestId: z.string(),
@@ -2355,14 +2344,12 @@ export const backendGetResponseSchema = z.object({
   error: z.string().optional(),
 });
 
-/** Request to sync all backends. */
 export const backendsSyncAllRequestSchema = z.object({
   type: z.literal('dashboard.backends.sync'),
   requestId: z.string(),
   actor: actorPrincipalSchema,
 });
 
-/** Response to sync all backends. */
 export const backendsSyncAllResponseSchema = z.object({
   type: z.literal('dashboard.backends.sync.response'),
   requestId: z.string(),

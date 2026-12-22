@@ -1,6 +1,6 @@
 ---
 title: Cancel behavior
-description: Grace period, hook timeout, force cancel, and monitoring stuck cancelling jobs
+description: Grace period, hook timeout, force cancel, and monitoring stuck cancelling runs
 ---
 
 This document describes the operator-facing configuration and monitoring aspects of KiCI's cancel system.
@@ -69,9 +69,9 @@ total_cancel_time = effective grace period
 
 The effective grace period is at most 30 seconds on a bare-metal or Firecracker agent, and 10 seconds for a container job.
 
-On a bare-metal agent, the grace period can expire before the cancel hooks finish. The agent then reports the job cancelled. After that, it runs the job-level `onFailure` and `cleanup` hooks in the job's preserved work directory, outside the job. `KICI_AGENT_BETWEEN_JOBS_RESET_TIMEOUT_MS` (default 60 seconds) bounds that run. This run happens after the job status is reported, so it does not keep the job in `cancelling`.
+On a bare-metal agent, the grace period can expire before the cancel hooks finish. The agent then reports the job cancelled. After that, it runs the job-level `onFailure` and `cleanup` hooks in the job's preserved work directory, outside the job. `KICI_AGENT_BETWEEN_JOBS_RESET_TIMEOUT_MS` (default 60 seconds) bounds that run. This run happens after the job status is reported, so it does not keep the run in `cancelling`.
 
-A job in `cancelling` state for longer than `total_cancel_time` plus the time for the agent to report the status is stuck.
+A run in `cancelling` state for longer than `total_cancel_time` plus the time for the agent to report the status is stuck.
 
 ## Force cancel
 
@@ -85,7 +85,7 @@ Force cancel bypasses the grace period and all hooks:
 Force cancel is available through:
 
 - **Dashboard**: click the "Force cancel" button (appears after initial graceful cancel)
-- **CLI**: `kici runs cancel <runId> --force` or second Ctrl+C during interactive mode
+- **CLI**: `kici runs cancel <runId> --force`. Ctrl+C in `kici run remote` sends a graceful cancel. A second Ctrl+C exits the CLI and does not force the cancel.
 - **Orchestrator admin API**: `POST /api/v1/admin/runs/:runId/cancel { "force": true }`, authenticated with an admin Bearer token and gated by the `run.cancel` permission. Every attempt -- allowed, denied, or errored -- is written to the access log.
 
 In a cluster, a cancel that cannot reach the coordinator holding the job's agent leaves the run `cancelling`, and the leader sends the cancel again later. A forced cancel stays forced when it is sent again: the run records it in `execution_runs.cancel_force`.
@@ -96,21 +96,21 @@ In a cluster, a cancel that cannot reach the coordinator holding the job's agent
 - Hook is stuck (e.g., network timeout during cleanup)
 - Need immediate termination regardless of cleanup
 
-## Monitoring stuck cancelling jobs
+## Monitoring stuck cancelling runs
 
-A job in `cancelling` state beyond `total_cancel_time` indicates a problem.
+A run in `cancelling` state beyond `total_cancel_time` indicates a problem.
 
 ### Detection
 
-Query for jobs stuck in cancelling state:
+The orchestrator records the time a run entered `cancelling` in `execution_runs.cancelling_at`. Query for runs stuck in that state:
 
 ```sql
-SELECT j.job_id, j.run_id, j.status, j.updated_at,
-       EXTRACT(EPOCH FROM (NOW() - j.updated_at)) AS stuck_seconds
-FROM execution_jobs j
-WHERE j.status = 'cancelling'
-  AND j.updated_at < NOW() - INTERVAL '10 minutes'
-ORDER BY j.updated_at;
+SELECT r.run_id, r.workflow_name, r.cancelling_at,
+       EXTRACT(EPOCH FROM (NOW() - r.cancelling_at)) AS stuck_seconds
+FROM execution_runs r
+WHERE r.status = 'cancelling'
+  AND r.cancelling_at < NOW() - INTERVAL '10 minutes'
+ORDER BY r.cancelling_at;
 ```
 
 ### Common causes

@@ -77,17 +77,21 @@ kici-admin backend remove <name> [--yes]
 kici-admin backend list
 kici-admin backend test [name] [--type <pg|vault> options]
 kici-admin backend sync [name]
-kici-admin backend purge-stale [--database-url <url>] [--json]
+kici-admin backend purge-stale [--database-url <url>] [--env-file <path>] [--dry-run] [--json]
 ```
 
 Manages external secret backends (PostgreSQL or Vault/OpenBao) for multi-source secret resolution.
 
-- `add <name>` registers a new backend. `--type` is required (`pg` or `vault`).
-- `remove <name>` deregisters a backend and makes its scopes unavailable. Prompts for confirmation unless `--yes` is passed.
+- `add <name>` registers a new backend. `--type` is required (`pg` or `vault`). The next job resolves secrets from the new backend on each orchestrator of the cluster. No restart is necessary.
+- `remove <name>` deregisters a backend and makes its scopes unavailable. The next job resolves no secret from it. Prompts for confirmation unless `--yes` is passed.
 - `list` shows all registered backends with health status, scope count, last sync time, and sync interval.
 - `test [name]` tests connectivity of a named backend. Alternatively, pass `--type` with inline config options to test without registering.
 - `sync [name]` triggers scope discovery. Omit the name to sync all backends.
-- `purge-stale` (direct-DB only) deletes backends whose encrypted config can no longer be decrypted (e.g. after losing `KICI_SECRET_KEY`). Break-glass bootstrap verb that must run **before** the orchestrator starts, because `BackendRegistry.loadAllStores()` would otherwise crash on the stale row. Accepts `--database-url` (or `KICI_DATABASE_URL`) and `--json` for `{ deleted }` output.
+- `purge-stale` (direct-DB only) deletes each backend whose encrypted config neither the current master key nor the old master key decrypts (e.g. after losing the previous `KICI_SECRET_KEY`). It keeps each backend that one of the keys decrypts, and the default `pg` backend. Break-glass verb that runs with or without a running orchestrator. A running orchestrator fails only the jobs that bind a backend it cannot decrypt.
+  - The command reads the keys as the orchestrator reads them: `KICI_SECRET_KEY` or `KICI_SECRET_KEY_FILE`, and `KICI_SECRET_KEY_OLD` or `KICI_SECRET_KEY_FILE_OLD` during a rotation. Pass `--env-file <path>` to read them from the orchestrator env file instead of the shell. With no key, the command refuses and deletes nothing.
+  - `--dry-run` lists the stale backends and deletes nothing.
+  - The output names each stale backend. `--json` prints `{ deleted, stale, kept }`: the deleted count, the stale backend names and the kept backend names. A dry run adds `dryRun: true`.
+  - Accepts `--database-url` (or `KICI_DATABASE_URL`).
 
 Vault options (`--vault-url`, `--auth-method`, `--role-id`, `--secret-id`, `--secret-id-file`, `--token`, `--namespace`, `--mount-path`, `--base-path`), the PostgreSQL option (`--connection-string`), and the options common to both (`--scope-filter`, `--sync-interval`) are listed with their defaults under [`backend add`](#kici-admin-backend-add) and [`backend test`](#kici-admin-backend-test) in the reference below. Prefer `--secret-id-file` over `--secret-id` so the AppRole secret never enters shell history.
 
@@ -333,10 +337,12 @@ Synopsis: `kici-admin backend purge-stale [options]`
 
 **Options**
 
-| Option                 | Default | Description                                |
-| ---------------------- | ------- | ------------------------------------------ |
-| `--database-url <url>` |         | Orchestrator DB URL (or KICI_DATABASE_URL) |
-| `--json`               |         | Emit JSON output                           |
+| Option                 | Default | Description                                                                |
+| ---------------------- | ------- | -------------------------------------------------------------------------- |
+| `--database-url <url>` |         | Orchestrator DB URL (or KICI_DATABASE_URL)                                 |
+| `--env-file <path>`    |         | Read KICI_SECRET_KEY* from this orchestrator env file instead of the shell |
+| `--dry-run`            | `false` | List stale backends without deleting them                                  |
+| `--json`               |         | Emit JSON output                                                           |
 
 ### `kici-admin backend remove`
 

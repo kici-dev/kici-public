@@ -18,7 +18,8 @@ import { SecretResolver, type SecretStoreLike } from './secret-resolver.js';
 
 export interface ContextSecretResolverDeps {
   pgSecretStore: PgSecretStore;
-  backendStores: Map<string, SecretStore>;
+  /** The registered backends as of now. The resolver calls it once per resolution. */
+  loadBackendStores: () => Promise<ReadonlyMap<string, SecretStore>>;
   db: Kysely<Database>;
   auditLogger: AuditLogger;
   logger: Logger;
@@ -30,8 +31,36 @@ export interface ContextSecretResolverDeps {
  * backends (Vault) return plaintext, so their decrypt is identity.
  */
 export function buildContextSecretResolver(deps: ContextSecretResolverDeps): SecretResolver {
-  const { pgSecretStore, backendStores, db, auditLogger, logger } = deps;
+  const { pgSecretStore, loadBackendStores, db, auditLogger, logger } = deps;
 
+  return new SecretResolver({
+    bindingStore: {
+      getByContextId: async (contextId: string) => {
+        const rows = await db
+          .selectFrom('context_bindings')
+          .selectAll()
+          .where('context_id', '=', contextId)
+          .execute();
+        return rows.map((r) => ({
+          id: r.id,
+          orgId: r.org_id,
+          contextId: r.context_id,
+          scopePattern: r.scope_pattern,
+          hostPattern: r.host_pattern,
+          createdAt: r.created_at.toISOString(),
+        }));
+      },
+    },
+    loadBackendStores: async () => toResolverStores(await loadBackendStores(), pgSecretStore),
+    auditLogger,
+    logger,
+  });
+}
+
+function toResolverStores(
+  backendStores: ReadonlyMap<string, SecretStore>,
+  pgSecretStore: PgSecretStore,
+): Map<string, SecretStoreLike> {
   const resolverBackendStores = new Map<string, SecretStoreLike>();
   for (const [backendName, store] of backendStores) {
     if (backendName === 'pg') {
@@ -82,27 +111,5 @@ export function buildContextSecretResolver(deps: ContextSecretResolverDeps): Sec
       });
     }
   }
-
-  return new SecretResolver({
-    bindingStore: {
-      getByContextId: async (contextId: string) => {
-        const rows = await db
-          .selectFrom('context_bindings')
-          .selectAll()
-          .where('context_id', '=', contextId)
-          .execute();
-        return rows.map((r) => ({
-          id: r.id,
-          orgId: r.org_id,
-          contextId: r.context_id,
-          scopePattern: r.scope_pattern,
-          hostPattern: r.host_pattern,
-          createdAt: r.created_at.toISOString(),
-        }));
-      },
-    },
-    backendStores: resolverBackendStores,
-    auditLogger,
-    logger,
-  });
+  return resolverBackendStores;
 }

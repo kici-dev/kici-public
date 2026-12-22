@@ -103,9 +103,9 @@ export interface AddIdentityBody {
 }
 
 const rowSchema = z.record(z.string(), z.unknown());
-const channelsListSchema = z.object({ channels: z.array(rowSchema).default([]) });
-const subscriptionsListSchema = z.object({ subscriptions: z.array(rowSchema).default([]) });
-const identitiesListSchema = z.object({ identities: z.array(rowSchema).default([]) });
+const channelsListSchema = z.object({ channels: z.array(rowSchema) });
+const subscriptionsListSchema = z.object({ subscriptions: z.array(rowSchema) });
+const identitiesListSchema = z.object({ identities: z.array(rowSchema) });
 
 /** Construct via {@link NotificationsClient.load}, which reads `~/.kici/config`. */
 export class NotificationsClient {

@@ -8,7 +8,7 @@ import {
   type ResolvedRunsOnAll,
 } from './dashboard-fleet-handler.js';
 import { HostStatus } from '../agent/host-roster.js';
-import type { HostInventoryEntry } from '@kici-dev/engine';
+import { type HostInventoryEntry, InventoryLifecycleClass } from '@kici-dev/engine';
 
 function entry(agentId: string, status: 'ready' | 'unreachable' | 'stale'): HostInventoryEntry {
   return {
@@ -140,9 +140,21 @@ describe('handleFleetPreviewRequest', () => {
   it('partitions matched hosts and honors onUnreachable=hold', async () => {
     const predicate: ResolvedRunsOnAll = { include: [], exclude: [], onUnreachable: 'hold' };
     const matched = [
-      { agentId: 'ready1', status: HostStatus.ready, lifecycleClass: 'static' as const },
-      { agentId: 'absent1', status: HostStatus.unreachable, lifecycleClass: 'static' as const },
-      { agentId: 'stale1', status: HostStatus.stale, lifecycleClass: 'ephemeral' as const },
+      {
+        agentId: 'ready1',
+        status: HostStatus.ready,
+        lifecycleClass: InventoryLifecycleClass.enum.static,
+      },
+      {
+        agentId: 'absent1',
+        status: HostStatus.unreachable,
+        lifecycleClass: InventoryLifecycleClass.enum.static,
+      },
+      {
+        agentId: 'stale1',
+        status: HostStatus.stale,
+        lifecycleClass: InventoryLifecycleClass.enum.ephemeral,
+      },
     ];
     const deps = makeDeps({ resolveRunsOnAll: vi.fn().mockResolvedValue(predicate) });
     (deps.rosterStore.findFanoutTargets as ReturnType<typeof vi.fn>).mockResolvedValue(matched);
@@ -166,8 +178,16 @@ describe('handleFleetPreviewRequest', () => {
   it('does not count unreachable-durable hosts when onUnreachable=skip', async () => {
     const predicate: ResolvedRunsOnAll = { include: [], exclude: [], onUnreachable: 'skip' };
     const matched = [
-      { agentId: 'ready1', status: HostStatus.ready, lifecycleClass: 'static' as const },
-      { agentId: 'absent1', status: HostStatus.unreachable, lifecycleClass: 'static' as const },
+      {
+        agentId: 'ready1',
+        status: HostStatus.ready,
+        lifecycleClass: InventoryLifecycleClass.enum.static,
+      },
+      {
+        agentId: 'absent1',
+        status: HostStatus.unreachable,
+        lifecycleClass: InventoryLifecycleClass.enum.static,
+      },
     ];
     const deps = makeDeps({ resolveRunsOnAll: vi.fn().mockResolvedValue(predicate) });
     (deps.rosterStore.findFanoutTargets as ReturnType<typeof vi.fn>).mockResolvedValue(matched);
@@ -253,7 +273,11 @@ describe('handleFleetWorkflowsForHostRequest', () => {
   });
 
   it('absent durable host: disposition follows onUnreachable (target on hold, unreachable-durable on skip)', async () => {
-    const host = { ...entry('h1', 'unreachable'), labels: ['role:web'], lifecycleClass: 'static' };
+    const host = {
+      ...entry('h1', 'unreachable'),
+      labels: ['role:web'],
+      lifecycleClass: InventoryLifecycleClass.enum.static,
+    };
     const hold = [
       reg('hold-wf', { include: [[exact('role:web')]], exclude: [] }, { onUnreachable: 'hold' }),
     ];
@@ -303,7 +327,11 @@ describe('handleFleetWorkflowsForHostRequest', () => {
   });
 
   it('ephemeral non-ready host: disposition skipped-ephemeral', async () => {
-    const host = { ...entry('h1', 'stale'), labels: ['role:web'], lifecycleClass: 'ephemeral' };
+    const host = {
+      ...entry('h1', 'stale'),
+      labels: ['role:web'],
+      lifecycleClass: InventoryLifecycleClass.enum.ephemeral,
+    };
     const regs = [reg('eph-wf', { include: [[exact('role:web')]], exclude: [] })];
     const res = await handleFleetWorkflowsForHostRequest(depsFor(host, regs), 'r7', 'h1');
     expect(res.workflows[0].disposition).toBe('skipped-ephemeral');

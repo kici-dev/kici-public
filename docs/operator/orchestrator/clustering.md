@@ -444,6 +444,16 @@ The orchestrator authenticates with the token on its first connection. After suc
 
 If a peer later loses its credential (a transient outage during a token rotation, or a deleted credential file), it falls back to the join token already in its environment. Because the token is reusable by the **same** instance until it expires, the coordinator accepts the reuse and issues a fresh credential — the peer self-heals and rejoins without operator action or a cluster redeploy. A token that has fully expired still requires a new one via `kici-admin peer create-token`.
 
+### Listing and revoking join tokens
+
+```bash
+kici-admin peer list-tokens [--created-by <actor>]
+kici-admin peer revoke-tokens --id <id>
+kici-admin peer revoke-tokens --created-by <actor>
+```
+
+`list-tokens` shows each join token with its expiry and the peer that consumed it, and never shows the token itself. `revoke-tokens` deletes join tokens, so a revoked token can no longer join a peer. The peer that consumed a revoked token also loses the self-healing rejoin above. The credentials that a join already issued stay valid: revoke them with `kici-admin peer revoke`.
+
 ### Token security
 
 - `kici-admin join` keeps the join secret on the joining host. It sends a proof, and the cluster seals its configuration to a one-time key of that host, so the Platform relay cannot read the configuration.

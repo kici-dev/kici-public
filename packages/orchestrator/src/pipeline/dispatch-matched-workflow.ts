@@ -43,6 +43,7 @@ import {
   INIT_RUNNER_ROLE_LABEL,
   approvalTimeoutSecondsSchema,
   DEFAULT_HOLD_EXPIRY_SECONDS,
+  InventoryLifecycleClass,
 } from '@kici-dev/engine';
 import type {
   LabelMatcher,
@@ -1299,6 +1300,7 @@ async function runBuildJob(args: {
   let buildJobTrackedEarly = false;
   let rejected = false;
   let error: unknown;
+  let trackingSettled: Promise<void> | undefined;
 
   const coalescingKey = `${contentHash || 'none'}:${lockfileHash || 'none'}`;
   if (deps.checkRunReporter) {
@@ -1319,55 +1321,16 @@ async function runBuildJob(args: {
 
   try {
     await deps.buildCoordinator!.ensureBuild(coalescingKey, async () => {
-      const buildJobInput = buildBuildJobInput({ ...args, buildJobName });
-      const result = await setup.dispatcher.dispatch(buildJobInput);
-      if (result.status === 'rejected') {
-        const reason = `Build job dispatch rejected: ${result.reason}`;
-        logger.error(reason, { runId, workflow: workflow.name });
-        rejected = true;
-        if (deps.executionTracker) {
-          const syntheticId = `rejected-${randomUUID()}`;
-          await startTrackedRun(deps.executionTracker, ctx, setup, [
-            {
-              jobId: syntheticId,
-              jobName: buildJobName,
-              runsOnLabels: buildJobInput.runsOnLabels,
-            },
-          ]);
-          await deps.executionTracker.failRun(runId, reason, {
-            scope: 'run',
-            category: InitFailureCategory.enum.build_coordination,
-            message: reason,
-          });
-        }
-        return;
-      }
-      buildJobId = result.jobId;
-      buildJobLabels = buildJobInput.runsOnLabels;
-      if (deps.executionTracker) {
-        await startTrackedRun(deps.executionTracker, ctx, setup, [
-          { jobId: buildJobId, jobName: buildJobName, runsOnLabels: buildJobLabels },
-        ]);
-        // `startRunBeforeDispatch` returns early for a build-tracked run, so
-        // this site owes the row its trust context across the build window.
-        await stampTrustContextBeforeDispatch(ctx);
-        buildJobTrackedEarly = true;
-        // The run holds the build job ALONE: without a token the build going
-        // terminal satisfies isRunComplete and finalizes the run mid-build
-        // (check status posted, terminal status forwarded). Taken before the
-        // build can report terminal; released by dispatchMatchedWorkflow's
-        // finally.
-        //
-        // The token guards only this process. A sibling coordinator whose
-        // agent claims the build rehydrates from the row; the durable
-        // registration-window column makes it defer, so the build wait must
-        // not start before that has landed.
-        if (args.hasPostBuildJobs && deps.executionTracker.holdRunForPendingJobs(runId)) {
-          args.ctx.dispatchWindowTokenHeld = true;
-          await deps.executionTracker.registrationWindowSettled(runId);
-        }
+      let settleTracking!: () => void;
+      trackingSettled = new Promise<void>((resolve) => (settleTracking = resolve));
+      let result: Awaited<ReturnType<typeof trackBuildJob>>;
+      try {
+        result = await trackBuildJob();
+      } finally {
+        settleTracking();
       }
       if (
+        result &&
         deps.pendingBuilds &&
         (result.status === 'dispatched' ||
           result.status === 'queued' ||
@@ -1382,8 +1345,65 @@ async function runBuildJob(args: {
     // Not re-thrown: the closure may already have set `buildJobId` /
     // `buildJobTrackedEarly`, which `recordBuildFailure` needs.
     error = err;
+    // The build timeout can fire while the closure is still writing the run
+    // row. Reading `buildJobTrackedEarly` before that write settles sends
+    // `recordBuildFailure` down the insert path over an existing row.
+    await trackingSettled;
   }
   return { buildJobId, buildJobName, buildJobLabels, buildJobTrackedEarly, rejected, error };
+
+  /** Dispatch the build job and register its run; undefined when the dispatch was rejected. */
+  async function trackBuildJob() {
+    const buildJobInput = buildBuildJobInput({ ...args, buildJobName });
+    const result = await setup.dispatcher.dispatch(buildJobInput);
+    if (result.status === 'rejected') {
+      const reason = `Build job dispatch rejected: ${result.reason}`;
+      logger.error(reason, { runId, workflow: workflow.name });
+      rejected = true;
+      if (deps.executionTracker) {
+        const syntheticId = `rejected-${randomUUID()}`;
+        await startTrackedRun(deps.executionTracker, ctx, setup, [
+          {
+            jobId: syntheticId,
+            jobName: buildJobName,
+            runsOnLabels: buildJobInput.runsOnLabels,
+          },
+        ]);
+        await deps.executionTracker.failRun(runId, reason, {
+          scope: 'run',
+          category: InitFailureCategory.enum.build_coordination,
+          message: reason,
+        });
+      }
+      return;
+    }
+    buildJobId = result.jobId;
+    buildJobLabels = buildJobInput.runsOnLabels;
+    if (deps.executionTracker) {
+      await startTrackedRun(deps.executionTracker, ctx, setup, [
+        { jobId: buildJobId, jobName: buildJobName, runsOnLabels: buildJobLabels },
+      ]);
+      // `startRunBeforeDispatch` returns early for a build-tracked run, so
+      // this site owes the row its trust context across the build window.
+      await stampTrustContextBeforeDispatch(ctx);
+      buildJobTrackedEarly = true;
+      // The run holds the build job ALONE: without a token the build going
+      // terminal satisfies isRunComplete and finalizes the run mid-build
+      // (check status posted, terminal status forwarded). Taken before the
+      // build can report terminal; released by dispatchMatchedWorkflow's
+      // finally.
+      //
+      // The token guards only this process. A sibling coordinator whose
+      // agent claims the build rehydrates from the row; the durable
+      // registration-window column makes it defer, so the build wait must
+      // not start before that has landed.
+      if (args.hasPostBuildJobs && deps.executionTracker.holdRunForPendingJobs(runId)) {
+        args.ctx.dispatchWindowTokenHeld = true;
+        await deps.executionTracker.registrationWindowSettled(runId);
+      }
+    }
+    return result;
+  }
 }
 
 /**
@@ -1596,7 +1616,7 @@ export async function resolveHostFanoutTargets(
   for (const h of candidates) {
     if (h.status === HostStatus.ready) {
       targets.push(h);
-    } else if (h.lifecycleClass === 'ephemeral') {
+    } else if (h.lifecycleClass === InventoryLifecycleClass.enum.ephemeral) {
       continue; // stale ephemeral (scaled down) → skip, never policy-controlled
     } else if (includeUninitialized) {
       bringupTargets.push(h); // static + not live + opted into bring-up

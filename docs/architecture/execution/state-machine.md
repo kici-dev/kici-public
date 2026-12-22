@@ -66,7 +66,7 @@ A step is one command within a job. Steps report independently so the run timeli
 | `pending`   | A parallel-group child queued behind the group's `maxParallel` limit, not yet launched. |
 | `cancelled` | A parallel-group sibling aborted by fail-fast. This is **not** a failure.               |
 
-Each step also carries a concurrency role (`StepConcurrencyKind`) that explains which of those values it can take: `sequential` for an ordinary step in the flat step sequence, `parallel-child` for a member of a `parallel()` group running concurrently with its siblings, and `parallel-group` for the structural group wrapper the dashboard renders as an aggregate band. The `pending` and `cancelled` statuses only ever appear on parallel-group children.
+Each step also carries a concurrency role (`StepConcurrencyKind`) that explains which of those values it can take. `sequential` marks an ordinary step in the flat step sequence, `parallel-child` a member of a `parallel()` group running concurrently with its siblings, and `parallel-group` the structural group wrapper the dashboard renders as an aggregate band. The `pending` and `cancelled` statuses only ever appear on parallel-group children.
 
 ## Terminal states
 

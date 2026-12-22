@@ -123,7 +123,7 @@ emit(
 
 ```typescript
 // Typed emit — payload is checked against the deploy-complete schema
-import { defineEvent, z } from '@kici-dev/sdk';
+import { defineEvent, step, z } from '@kici-dev/sdk';
 
 const deployComplete = defineEvent(
   'deploy-complete',

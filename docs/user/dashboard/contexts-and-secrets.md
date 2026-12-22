@@ -5,7 +5,7 @@ description: Deployment contexts, secret scopes, and the approval queue.
 
 ## Contexts
 
-The contexts page (`/orgs/:customerId/infrastructure/:clusterName/contexts`) lists the deployment contexts on one orchestrator. Each context shows its name, type (fixed or glob pattern), protection status (branch restrictions, concurrency limits, required reviewers, wait timers), and enabled/disabled state.
+The contexts page (`/orgs/:customerId/infrastructure/:clusterName/contexts`) lists the deployment contexts on one orchestrator. Each context shows its name, type (fixed or glob pattern), whether it allows test runs, and its enabled/disabled state. Protection rules are on the context detail page.
 
 Contexts and secrets are always scoped to a single orchestrator, because a variable or secret value is encrypted to that orchestrator's key. The organization-wide links (`/orgs/:customerId/contexts`, `/orgs/:customerId/secrets`) resolve to the cluster-scoped page automatically when only one orchestrator is connected, and otherwise ask which one you mean.
 
@@ -13,11 +13,11 @@ Users with `contexts:admin` permission can create new contexts via a modal dialo
 
 ### Context detail
 
-The context detail page (`/orgs/:customerId/infrastructure/:clusterName/contexts/:contextId`) shows a header with the context name, type badge, enabled/disabled toggle, and a delete button. Below the header, a tabbed layout provides four sections:
+The context detail page (`/orgs/:customerId/infrastructure/:clusterName/contexts/:contextId`) shows a header with the context name, type badge, test-runs badge, enabled/disabled toggle, and a delete button. Users with `contexts:admin` also get an **Allow test runs (kici run remote)** switch. Below the header, a tabbed layout provides four sections:
 
 1. **Variables** (default) -- context-scoped variables
 2. **Secrets** -- secrets bound to this context
-3. **Protection** -- protection rules (branch restrictions, concurrency limits, required reviewers, wait timers)
+3. **Protection** -- protection rules (branch restrictions, repository patterns, concurrency limits, required reviewers, wait timers, hold expiry)
 4. **History** -- audit history of changes to this context
 
 Tab selection syncs with the URL path (`.../contexts/:contextId/variables`, `.../contexts/:contextId/protection`, etc.).
@@ -48,6 +48,6 @@ The Security policy page is the **Security** tab of an orchestrator's per-cluste
 ## Approval queue
 
 
-The approval queue page (`/orgs/:customerId/approval-queue`) shows held runs that are pending approval. Runs can be held due to context protection rules (required reviewers, wait timers). The page supports filtering by status (pending, approved, rejected, expired, released) and provides approve/reject actions for users with `contexts:write` permission — a **security** hold instead requires `ci_trust:write`, and a **wait-timer** hold `contexts:admin` (which is also what skipping the timer takes). Every one of these is enforced server-side, so the same rule governs `kici approve`, a direct API call, and an AI agent's tools; the page only decides which controls to draw.
+The approval queue page (`/orgs/:customerId/approval-queue`) shows held runs that are pending approval. Runs can be held due to context protection rules (required reviewers, wait timers). The page supports filtering by status (pending, approved, rejected, expired, released). It provides approve/reject actions for users with `contexts:write` permission — a **security** hold instead requires `ci_trust:write`, and a **wait-timer** hold `contexts:admin` (which is also what skipping the timer takes).
 
 If your role restricts you to a set of repository patterns, the queue lists only the holds on runs from those repositories — the read is scoped the same way approving and rejecting are, so you never see a hold you could not act on.

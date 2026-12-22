@@ -443,8 +443,8 @@ export async function runServer(
           },
         }),
 
-        onSecretsInitialized: ({ pgSecretStore, backendStores, db, auditLogger }) =>
-          buildContextSecretResolver({ pgSecretStore, backendStores, db, auditLogger, logger }),
+        onSecretsInitialized: ({ pgSecretStore, loadBackendStores, db, auditLogger }) =>
+          buildContextSecretResolver({ pgSecretStore, loadBackendStores, db, auditLogger, logger }),
 
         onSubsystemsReady: async (sub) => {
           // Identity and RBAC state (updated by Platform push), read by the

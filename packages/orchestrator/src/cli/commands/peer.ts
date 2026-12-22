@@ -1,6 +1,8 @@
 /**
  * Peer token and credential commands for kici-admin:
  *   peer create-token   Create a join token for a new peer
+ *   peer list-tokens    List join tokens
+ *   peer revoke-tokens  Delete join tokens by id or by attribution
  *   peer list           List active peer credentials
  *   peer revoke         Revoke a specific peer's credential
  *   peer forget         Drop a departed peer from every coordinator's live
@@ -9,13 +11,19 @@
  */
 
 import type { Command } from 'commander';
+import { z } from 'zod';
 import type { AdminApiClient, PeerForgetResponseBody } from '../api-client.js';
 import { confirmPrompt } from './shared/confirm.js';
 import { toErrorMessage, resetRaftStateDirect, prunePeerCredentialsDirect } from '@kici-dev/shared';
 import { PeerForgetOutcome } from '@kici-dev/engine';
 
 import { withDb } from './shared/db.js';
-import { JoinTokenManager, silenceJoinTokenLogger } from '../../cluster/join-token.js';
+import {
+  JoinTokenManager,
+  silenceJoinTokenLogger,
+  type JoinTokenRecord,
+  type JoinTokenSelector,
+} from '../../cluster/join-token.js';
 import {
   PeerCredentialIssuance,
   PeerCredentialStore,
@@ -368,6 +376,98 @@ export function registerPeerCommands(program: Command, getClient: () => AdminApi
         } else {
           console.log(`raft_state reset: ${result.rowsDeleted} rows deleted`);
         }
+      }),
+    );
+
+  registerJoinTokenCommands(peer);
+}
+
+/** The `peer list-tokens --json` record. */
+function toJoinTokenListEntry(t: JoinTokenRecord) {
+  return {
+    id: t.id,
+    role: t.role,
+    orgId: t.orgId,
+    routingKey: t.routingKey,
+    createdBy: t.createdBy,
+    createdAt: t.createdAt.toISOString(),
+    expiresAt: t.expiresAt.toISOString(),
+    consumedAt: t.consumedAt ? t.consumedAt.toISOString() : null,
+    consumedBy: t.consumedBy,
+    consumedByInstance: t.consumedByInstance,
+  };
+}
+
+function formatJoinTokenTable(tokens: JoinTokenRecord[]): string {
+  if (tokens.length === 0) return 'No join tokens found.';
+  const header = 'ID | Role | Org | Routing Key | Created By | Expires At | Consumed By Instance';
+  const rows = tokens.map(
+    (t) =>
+      `${t.id} | ${t.role} | ${t.orgId} | ${t.routingKey} | ${t.createdBy} | ${t.expiresAt.toISOString()} | ${t.consumedByInstance ?? (t.consumedAt ? 'consumed' : 'unused')}`,
+  );
+  return [header, '-'.repeat(header.length), ...rows].join('\n');
+}
+
+/** Exactly one of `--id` and `--created-by`; throws when both or neither are set. */
+function joinTokenSelectorOf(opts: { id?: string; createdBy?: string }): JoinTokenSelector {
+  if ((opts.id === undefined) === (opts.createdBy === undefined)) {
+    throw new Error('pass exactly one of --id and --created-by');
+  }
+  if (opts.id !== undefined) {
+    if (!z.uuid().safeParse(opts.id).success) {
+      throw new Error(`--id must be a join token id (a UUID), got "${opts.id}"`);
+    }
+    return { id: opts.id };
+  }
+  return { createdBy: opts.createdBy as string };
+}
+
+function registerJoinTokenCommands(peer: Command): void {
+  peer
+    .command('list-tokens')
+    .description('List join tokens, newest first (the token itself is never shown)')
+    .option('--created-by <actor>', 'Only tokens created with this --created-by attribution')
+    .option(
+      '--json',
+      'Emit JSON { tokens: [{ id, role, orgId, routingKey, createdBy, createdAt, expiresAt, consumedAt, consumedBy, consumedByInstance }] } on stdout',
+      false,
+    )
+    .action(
+      cliAction(async (opts: { createdBy?: string; json: boolean }) => {
+        const tokens = await withDb(async (db) =>
+          new JoinTokenManager({ db }).listTokens({ createdBy: opts.createdBy }),
+        );
+        if (opts.json) {
+          console.log(JSON.stringify({ tokens: tokens.map(toJoinTokenListEntry) }, null, 2));
+          return;
+        }
+        console.log(formatJoinTokenTable(tokens));
+      }),
+    );
+
+  peer
+    .command('revoke-tokens')
+    .description(
+      'Delete join tokens so they can no longer join a peer (credentials already issued stay valid)',
+    )
+    .option('--id <id>', 'Revoke the join token with this id')
+    .option('--created-by <actor>', 'Revoke every join token created with this attribution')
+    .option('--json', 'Emit JSON { revoked } on stdout', false)
+    .action(
+      cliAction(async (opts: { id?: string; createdBy?: string; json: boolean }) => {
+        const selector = joinTokenSelectorOf(opts);
+        // --json reserves stdout for the record.
+        if (opts.json) {
+          silenceJoinTokenLogger();
+        }
+        const revoked = await withDb(async (db) =>
+          new JoinTokenManager({ db }).revokeTokens(selector),
+        );
+        if (opts.json) {
+          console.log(JSON.stringify({ revoked }));
+          return;
+        }
+        console.log(`Revoked ${revoked} join tokens.`);
       }),
     );
 }

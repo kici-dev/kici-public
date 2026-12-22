@@ -273,7 +273,92 @@ export class JoinTokenManager {
       .executeTakeFirst()) as { routing_info: unknown; role: unknown } | undefined;
     return row ? routingFromRow(row.routing_info, row.role) : null;
   }
+
+  /** Join tokens, newest first. The token hash never leaves the database. */
+  async listTokens(filter: { createdBy?: string } = {}): Promise<JoinTokenRecord[]> {
+    let query = this.deps.db
+      .selectFrom('join_tokens' as any)
+      .select([
+        'id',
+        'routing_info',
+        'role',
+        'created_by',
+        'created_at',
+        'expires_at',
+        'consumed_at',
+        'consumed_by',
+        'consumed_by_instance',
+      ] as any)
+      .orderBy('created_at' as any, 'desc');
+    if (filter.createdBy !== undefined) {
+      query = query.where('created_by', '=', filter.createdBy);
+    }
+    const rows = (await query.execute()) as Array<{
+      id: string;
+      routing_info: unknown;
+      role: unknown;
+      created_by: string;
+      created_at: Date;
+      expires_at: Date;
+      consumed_at: Date | null;
+      consumed_by: string | null;
+      consumed_by_instance: string | null;
+    }>;
+    return rows.map((row) => {
+      const { routing, role } = routingFromRow(row.routing_info, row.role);
+      return {
+        id: row.id,
+        role,
+        orgId: routing.orgId,
+        routingKey: routing.routingKey,
+        createdBy: row.created_by,
+        createdAt: new Date(row.created_at),
+        expiresAt: new Date(row.expires_at),
+        consumedAt: row.consumed_at ? new Date(row.consumed_at) : null,
+        consumedBy: row.consumed_by,
+        consumedByInstance: row.consumed_by_instance,
+      };
+    });
+  }
+
+  /**
+   * Delete the join tokens the selector matches. A deleted token no longer
+   * joins a peer, and the peer that consumed it can no longer re-present it.
+   * Credentials already issued from it stay valid.
+   *
+   * @returns the number of deleted tokens
+   */
+  async revokeTokens(selector: JoinTokenSelector): Promise<number> {
+    const query = this.deps.db.deleteFrom('join_tokens' as any);
+    const result = await (
+      'id' in selector
+        ? query.where('id', '=', selector.id)
+        : query.where('created_by', '=', selector.createdBy)
+    ).executeTakeFirst();
+    const revoked = Number(result.numDeletedRows);
+    joinTokenLogger.info('Revoked join tokens', { ...selector, revoked });
+    return revoked;
+  }
 }
+
+/** A join token row as `listTokens` returns it. */
+export interface JoinTokenRecord {
+  id: string;
+  role: JoinTokenRole;
+  orgId: string;
+  routingKey: string;
+  createdBy: string;
+  createdAt: Date;
+  expiresAt: Date;
+  consumedAt: Date | null;
+  /** The coordinator that processed the claim. */
+  consumedBy: string | null;
+  /** The joining peer that consumed the token. */
+  consumedByInstance: string | null;
+}
+
+/** Which join tokens `revokeTokens` deletes: one token by id, or every token of one attribution. */
+export type JoinTokenSelector = { id: string } | { createdBy: string };
 
 /**
  * A JoinTokenManager with its own connection pool, for tests against a real

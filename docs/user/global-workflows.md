@@ -37,6 +37,7 @@ export default workflow('org-lint', {
   ],
   jobs: [
     job('lint', {
+      runsOn: ['kici:os:linux'],
       steps: [
         step('lint-all', async ({ $, env }) => {
           await $`echo source=${env.KICI_SOURCE_REPO_PATH ?? 'unknown'}`;
@@ -207,6 +208,7 @@ A global workflow can run the source repo's **own** workflows and gate on them. 
 
 ```ts
 import { job, workflow, push, kiciEvent, invokeSource } from '@kici-dev/sdk';
+import type { InvokeResult } from '@kici-dev/sdk';
 
 // Source repo (myorg/backend/.kici/workflows/tests.ts) — opts in by subscribing.
 export const repoTests = workflow('repo-tests', {
@@ -234,7 +236,9 @@ export default workflow('org-pipeline', {
       needs: ['repo-tests'],
       runsOn: ['kici:os:linux'],
       run: async (ctx) => {
-        for (const r of ctx.needs['repo-tests'].result) {
+        // A string need is typed as a plain job, so name the gate's result type.
+        const runs = ctx.needs['repo-tests'].result as unknown as readonly InvokeResult[];
+        for (const r of runs) {
           // r = { repo, workflow, runId, status, outputs }
           if (r.status === 'success') ctx.log.info(`coverage=${r.outputs.coverage}`);
         }

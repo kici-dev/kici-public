@@ -199,10 +199,10 @@ When running a multi-orchestrator cluster, remote Mac or Windows machines need b
 
 ### How it works
 
-1. The remote orchestrator connects to the Platform relay as a peer in the cluster.
+1. The remote orchestrator joins the cluster and opens a WebSocket connection to its peers.
 2. On connection (and via periodic heartbeats), it advertises its scaler capacity -- including the label sets it can handle and available concurrency.
 3. The cluster coordinator uses this advertised capacity to make informed routing decisions: when a job needs `runsOn: ['macos']`, it checks which peers have matching labels with available capacity.
-4. If no peer handles the required labels, the coordinator returns a clear error: "No orchestrator in cluster handles labels: macos". If peers exist but are at capacity, it says: "Peers with matching labels exist but are at capacity".
+4. If no peer can take the job, the job stays queued on the coordinator. See [What happens when no match is found](./operations.md#what-happens-when-no-match-is-found) for how the wait ends.
 
 ### macOS example
 
@@ -244,7 +244,7 @@ A non-Linux pool declares the structured `platform: { os, arch }` field. It tain
 
 - **Warm pool support**: Bare-metal scalers accept a `warmPool` block and keep its agents ready like every other backend (see [Warm pool](./common-config.md#warm-pool)). Starting a bare-metal process takes seconds, so a warm pool saves little here — the default `size: 0` is the right choice for most bare-metal pools. The `maxAgents` field controls maximum concurrency (how many simultaneous jobs can run).
 
-- **Intermittent availability**: Remote orchestrators (especially developer laptops) may be intermittently available. When the machine is off or disconnected, jobs requiring its labels will fail with a clear error message ("No orchestrator in cluster handles labels: ..."). This is expected behavior -- the cluster coordinator handles it gracefully.
+- **Intermittent availability**: Remote orchestrators (especially developer laptops) may be intermittently available. When the machine is off or disconnected, a job that requires its labels waits in the queue. If nothing in the cluster can serve the labels for the whole unroutable grace window (2 minutes by default), the job fails as `unroutable`, and its error names the labels. Raise [`--unroutable-grace-ms`](../cluster-settings.md) when jobs should wait longer for the machine to return.
 
 - **Capability advertisement is automatic**: Once the scaler config is in place and the orchestrator is running, it automatically advertises its capabilities via heartbeats. No additional configuration is needed on the coordinator side.
 

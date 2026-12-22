@@ -9,6 +9,7 @@ import {
   canonicalizeLabels,
   canonicalizeLabelSet,
   canonicalizeMatcher,
+  type InventoryLifecycleClass,
   type LabelMatcher,
   matcherSatisfiedBy,
   WS_CLOSE_AGENT_AUTH_FAILED,
@@ -173,7 +174,7 @@ export interface AgentEntry {
    * host roster's `lifecycle_class`: `static` rows persist and alarm on absence,
    * `ephemeral` rows are GC'd past their ttl.
    */
-  tokenAgentType: 'static' | 'ephemeral' | null;
+  tokenAgentType: InventoryLifecycleClass | null;
 }
 
 /** Optional static metadata from the agent.register message. */
@@ -201,7 +202,7 @@ interface AgentMetadata {
    * Threaded from `agent-handler.ts` so the host roster can snapshot it as the row's
    * `lifecycle_class`. `null` / undefined when auth mode is `none`.
    */
-  tokenAgentType?: 'static' | 'ephemeral' | null;
+  tokenAgentType?: InventoryLifecycleClass | null;
   /**
    * Agent-reported typed host-vars (the `KICI_PROPERTIES` bag), passed into the roster
    * upsert (shallow-merged with any operator-declared properties). Undefined ⇒ the
@@ -218,7 +219,7 @@ export interface RosterReconciler {
   upsert(input: {
     agentId: string;
     tokenId: string | null;
-    lifecycleClass: 'static' | 'ephemeral';
+    lifecycleClass: InventoryLifecycleClass;
     /** True when a scaler backend spawned this agent (kept out of `runsOnAll`). */
     scalerManaged?: boolean;
     labels: string[];

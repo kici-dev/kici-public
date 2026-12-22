@@ -268,8 +268,8 @@ Output:
 Version | Created At | Created By | Description
 --------------------------------------------------------------------------------
 3 | 2026-02-22T12:00:00Z | api:set | Set cacheTtlDays
-2 | 2026-02-22T11:00:00Z | cli:seed | Added partner app
-1 | 2026-02-22T10:00:00Z | cli:seed | Initial production config
+2 | 2026-02-22T11:00:00Z | api:seed | Added partner app
+1 | 2026-02-22T10:00:00Z | api:seed | Initial production config
 ```
 
 ### Rollback to a previous version
@@ -379,7 +379,7 @@ All commands require `--url` (orchestrator URL) and `--token` (master secret key
 | `config reload`                 | Trigger config reload                           | `config reload --drain`                     |
 | `config init`                   | Generate starter orchestrator.yaml              | `config init --output ./orch.yaml`          |
 
-All commands support `--format json|yaml|table` for output formatting.
+Use `--format json|yaml|table` to format the output. `config export` accepts only `json` and `yaml`, and `config init` has no `--format` flag.
 
 ### Special commands
 

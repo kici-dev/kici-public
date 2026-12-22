@@ -78,7 +78,6 @@ export {
   registerWorkflowManualDirect,
   resetRaftStateDirect,
   emitKiciEventDirect,
-  purgeSecretBackendsDirect,
   prunePeerCredentialsDirect,
   type EventLogRow as PlatformEventLogRow,
   type OrgSettingsRepoPatternEntry,

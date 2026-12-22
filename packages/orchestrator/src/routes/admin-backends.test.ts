@@ -85,3 +85,63 @@ describe('backend :name path param is decoded exactly once (no double-decode)', 
     expect(deps.getBackend).not.toHaveBeenCalledWith('a b');
   });
 });
+
+describe('POST /backends validates the config of its backend type', () => {
+  const approle = { authMethod: 'approle', roleId: 'role', secretId: 'secret' };
+
+  async function post(body: Record<string, unknown>) {
+    const deps = createDeps();
+    const addBackend = deps.registry.addBackend as ReturnType<typeof vi.fn>;
+    addBackend.mockResolvedValue({
+      id: 'id-1',
+      name: body.name,
+      backendType: body.backendType,
+      scopeFilter: '**',
+      syncIntervalMs: 300000,
+      enabled: true,
+      healthStatus: 'unknown',
+      scopeCount: 0,
+      lastSyncAt: null,
+      lastSyncError: null,
+      lastHealthCheckAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const res = await createBackendRoutes(deps).request('/backends', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { res, addBackend };
+  }
+
+  it.each([
+    ['no vaultUrl', { ...approle }],
+    ['a vaultUrl with no http scheme', { vaultUrl: 'openbao:8200', ...approle }],
+    ['approle auth with no secretId', { vaultUrl: 'http://vault:8200', roleId: 'role' }],
+    ['token auth with no token', { vaultUrl: 'http://vault:8200', authMethod: 'token' }],
+  ])('refuses a vault config with %s with 400', async (_label, config) => {
+    const { res, addBackend } = await post({ name: 'bad', backendType: 'vault', config });
+
+    // fails-when: the route stores a config that no Vault store can be built from.
+    expect(res.status).toBe(400);
+    expect(addBackend).not.toHaveBeenCalled();
+  });
+
+  it('stores a valid vault config with its unknown keys', async () => {
+    const config = { vaultUrl: 'https://vault:8200', ...approle, basePath: 'kici', extra: 'kept' };
+    const { res, addBackend } = await post({ name: 'good', backendType: 'vault', config });
+
+    // breaks-if-wrong: a valid vault registration must still be stored as sent.
+    expect(res.status).toBe(201);
+    expect(addBackend).toHaveBeenCalledWith(expect.objectContaining({ config }));
+  });
+
+  it('stores a pg config with a connection string', async () => {
+    const config = { connectionString: 'postgres://db/kici' };
+    const { res, addBackend } = await post({ name: 'pg-2', backendType: 'pg', config });
+
+    expect(res.status).toBe(201);
+    expect(addBackend).toHaveBeenCalledWith(expect.objectContaining({ config }));
+  });
+});

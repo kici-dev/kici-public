@@ -124,8 +124,8 @@ await guardStartup(logger, async () => {
     // gated so a bare independent orchestrator that doesn't want dispatch-time
     // resolution is unaffected.
     onSecretsInitialized: config.independentSecrets
-      ? ({ pgSecretStore, backendStores, db, auditLogger }) =>
-          buildContextSecretResolver({ pgSecretStore, backendStores, db, auditLogger, logger })
+      ? ({ pgSecretStore, loadBackendStores, db, auditLogger }) =>
+          buildContextSecretResolver({ pgSecretStore, loadBackendStores, db, auditLogger, logger })
       : undefined,
 
     onSubsystemsReady: async (sub) => {

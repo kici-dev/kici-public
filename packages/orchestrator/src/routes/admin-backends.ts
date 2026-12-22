@@ -9,19 +9,29 @@ import { createLogger } from '@kici-dev/shared';
 import type { BackendDescriptor, AddBackendParams, BackendSyncManager } from '@kici-dev/engine';
 import type { BackendRegistry } from '../secrets/backend-registry.js';
 import type { BackendHealthChecker } from '../secrets/backend-health.js';
+import { vaultConfigSchema } from '../secrets/vault-secret-store.js';
 import { type AdminEnv, createAdminApp, requireUnscoped } from './admin-env.js';
 
 const logger = createLogger({ prefix: 'admin-backends' });
 
-const backendTypeSchema = z.enum(['pg', 'vault']);
-
-const addBackendSchema = z.object({
+const backendFieldsSchema = z.object({
   name: z.string().min(1).max(255),
-  backendType: backendTypeSchema,
-  config: z.record(z.string(), z.unknown()),
   scopeFilter: z.string().optional(),
   syncIntervalMs: z.number().positive().optional(),
 });
+
+// This schema checks the config against its backend type: a stored config that
+// no store can be built from fails each job that binds the backend.
+const addBackendSchema = z.discriminatedUnion('backendType', [
+  backendFieldsSchema.extend({
+    backendType: z.literal('pg'),
+    config: z.looseObject({ connectionString: z.string().min(1).optional() }),
+  }),
+  backendFieldsSchema.extend({
+    backendType: z.literal('vault'),
+    config: vaultConfigSchema,
+  }),
+]);
 
 interface BackendRouteDeps {
   registry: BackendRegistry;

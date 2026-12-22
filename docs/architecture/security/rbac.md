@@ -111,8 +111,8 @@ An ordinary run records no separate workflow repository, so it is matched on its
 own repository alone, and a member scoped to neither repository is
 refused in every case.
 
-**Secrets are NOT repo-scoped.** Scoped secrets are keyed by context /
-environment on the customer's orchestrator, so there is no repository to scope
+**Secrets are NOT repo-scoped.** Scoped secrets are keyed by context
+on the customer's orchestrator, so there is no repository to scope
 against: a role's repo patterns do not narrow secret access. Access to secrets
 is governed by the permission level (`secrets:read` / `secrets:write`) together
 with the context the secret is bound to.
@@ -139,7 +139,7 @@ A role's repo patterns only ever **grant** access — the model carries no deny 
 
 Four negation forms would turn a restriction into a grant. A leading `!` — `!myorg/secret-keys` — expands to "every repository except `myorg/secret-keys`". The extglob complement `!( … )` does the same wherever it appears in the pattern, so `myorg/!(secret-keys)` expands to "every repository under `myorg/` except `secret-keys`" — narrower, and the same defect. The negated character class `[^ … ]` does it one character at a time: `myorg/[^s]*` expands to "every repository under `myorg/` whose name does not begin with `s`", excluding the one repository it names and admitting the rest. The negative assertions `(?! … )` and `(?<! … )` are the widest, because each can spell a whole repository identifier rather than one character: `(?!myorg/secret-keys)**` expands to "every repository in every organization except `myorg/secret-keys`". Both layers refuse all four forms:
 
-- **At write time**, a pattern that begins with `!`, or contains `!(`, `[^`, `(?!` or `(?<!`, is rejected. This applies to the role create and update endpoints (HTTP 400), to `kici-platform-admin role create --repo-patterns` (non-zero exit, nothing written), and to the shared role writer itself, so no future write path can skip the rule.
+- **At write time**, a pattern that begins with `!`, or contains `!(`, `[^`, `(?!` or `(?<!`, is rejected. The role create and update endpoints answer HTTP 400 and write nothing.
 - **At match time**, such a pattern matches no repository. Nothing is granted through it, so it cannot widen access.
 
 The other extglob heads — `*( … )`, `+( … )`, `@( … )`, `?( … )` — do not complement and are accepted. So are the positive assertions `(?= … )` and `(?<= … )`, a non-capturing group `(?: … )`, and a plain group, each of which grants only what it names. So is the bracket form `[! … ]`, which is **not** the POSIX negation here: the matcher reads it as a literal class containing `!` and the characters listed, so `myorg/[!s]*` admits exactly the repositories whose name begins with `!` or `s` — a genuine restriction rather than a grant.
@@ -178,10 +178,6 @@ every repository within their permission level. Minting one from a
 repository-restricted account would therefore launder that account into
 unrestricted access, so `POST /orgs/:customerId/api-keys` refuses with **403**
 for a caller whose own scope is not `*`. An unrestricted caller is unaffected.
-
-The break-glass `kici-platform-admin role create` is exempt: it is an operator
-tool that runs against the database directly and has no user ceiling to measure
-against.
 
 ## Custom roles
 
@@ -239,7 +235,7 @@ Every org-scoped dashboard API route runs the same checks before its handler: it
 - the organization status fan-out, which re-resolves each subscriber's scope on a sweep;
 - the developer MCP tool surface, on every branch by which it resolves an organization.
 
-A plane that derives the predicate for itself enforces part of it. That is how a suspended member kept a live log stream, and kept driving MCP tools, after the dashboard had started answering 403. With one home, a new plane inherits the whole predicate instead of two-thirds of it.
+A suspended member therefore loses access on every plane, not only on the HTTP routes.
 
 A soft-deleted organization reports as "not a member" on every plane rather than as an outcome of its own, so a deleted organization is indistinguishable from one the caller never belonged to.
 
@@ -265,7 +261,7 @@ Some routes accept any one of several checks, for example `runs:write` or `org_s
 
 ### Permission caching
 
-The Platform caches each user's effective permissions per organization for at most 60 seconds. A change that affects RBAC (a role edit, a role assignment or revoke, a team change) invalidates every cached entry for the organization at once, on every Platform instance. The change therefore takes effect on the next request. The 60-second expiry is a backstop for a change made outside the dashboard API, such as the break-glass admin CLI.
+The Platform caches each user's effective permissions per organization for at most 60 seconds. A change that affects RBAC (a role edit, a role assignment or revoke, a team change) invalidates every cached entry for the organization at once, on every Platform instance. The change therefore takes effect on the next request. The 60-second expiry is a backstop for a change made outside the dashboard API.
 
 Only the permission computation is cached. Membership, organization disable, and member suspension are checked against the database on every request.
 

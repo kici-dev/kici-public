@@ -914,8 +914,8 @@ export class PlatformClient {
         ...(this.queueTimeoutMs && { queueTimeoutMs: this.queueTimeoutMs }),
       });
     } else if (newSources.length === 0 && this.providerSources.length > 0) {
-      // Every source was removed: re-announce an empty set so the Platform
-      // clears the routing keys yet keeps this orchestrator recorded as connected.
+      // Every source was removed: the deregister above cleared the routing
+      // keys, and an empty register keeps this orchestrator recorded as connected.
       this.send({
         type: 'source.register',
         messageId: randomUUID(),

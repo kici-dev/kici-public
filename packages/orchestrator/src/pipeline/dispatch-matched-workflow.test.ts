@@ -21,7 +21,11 @@ import {
   type GeneratedJobConfig,
   type WorkflowDispatchContext,
 } from './dispatch-matched-workflow.js';
-import { canonicalizeLabels, SSH_TRANSPORT_CAPABILITY } from '@kici-dev/engine';
+import {
+  canonicalizeLabels,
+  InventoryLifecycleClass,
+  SSH_TRANSPORT_CAPABILITY,
+} from '@kici-dev/engine';
 import {
   CheckRunConclusion,
   InitFailureCategory,
@@ -289,7 +293,7 @@ function host(over: Partial<Omit<MatchedHost, 'labels'>> & { labels?: string[] }
   return {
     agentId: 'a1',
     host: 'h1',
-    lifecycleClass: 'static',
+    lifecycleClass: InventoryLifecycleClass.enum.static,
     connectedInstanceId: 'inst-1',
     status: HostStatus.ready,
     platform: 'linux',
@@ -449,7 +453,7 @@ describe('resolveHostFanoutTargets — includeUninitialized', () => {
       host({
         agentId: 'eph-01',
         host: 'eph-01',
-        lifecycleClass: 'ephemeral',
+        lifecycleClass: InventoryLifecycleClass.enum.ephemeral,
         status: HostStatus.stale,
         connectedInstanceId: null,
       }),

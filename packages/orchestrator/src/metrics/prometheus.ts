@@ -1390,6 +1390,19 @@ export const universalGitRegistrationErrorsTotal = lazyCounter(
 );
 
 /**
+ * Generic-source changes this peer applied to its provider registry from a
+ * `generic_sources_change` NOTIFY. A peer that never counts a change made on
+ * another peer is not listening, so its registry does not follow the source table.
+ *
+ * Labels:
+ * - action: 'upsert' (row present, bundle re-registered) | 'remove' (row gone, bundle dropped)
+ */
+export const genericSourceChangesAppliedTotal = lazyCounter(
+  'kici_orch_generic_source_changes_applied_total',
+  { description: 'Generic-source changes applied to the provider registry from a NOTIFY' },
+);
+
+/**
  * Counter for trust-resolution paths that were refused because the
  * numeric provider id was absent (on either side) or did not match an
  * identity link. Under the strict policy these refusals resolve the

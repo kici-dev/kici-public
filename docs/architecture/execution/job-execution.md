@@ -282,7 +282,7 @@ Log chunks are sent via the buffered `send()` path (not `sendDirect()`), so they
 
 ## Status reporting
 
-The agent reports status at each lifecycle point using `sendDirect()`, which bypasses the event buffer to ensure protocol messages are delivered immediately when the connection is available. Log chunks use the buffered `send()` path to participate in event buffering during disconnection.
+The agent reports status at each lifecycle point using `sendDirect()`, which bypasses the event buffer to ensure protocol messages are delivered immediately when the connection is available.
 
 | Message                               | When                                                                 | Key data                                                        |
 | ------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------- |

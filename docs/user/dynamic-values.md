@@ -8,8 +8,8 @@ Dynamic values let you compute `context`, `env`, and `concurrencyGroup` at runti
 ```typescript
 job('deploy', {
   runsOn: ['default'],
-  context: (event) => event.targetBranch,
-  env: (event) => ({ BRANCH: event.targetBranch }),
+  context: (event) => event.targetBranch ?? 'main',
+  env: (event) => ({ BRANCH: event.targetBranch ?? 'main' }),
   concurrencyGroup: (event) => `deploy-${event.targetBranch}`,
   steps: [/* ... */],
 });
@@ -38,31 +38,31 @@ This resolution appears in the run timeline as an `Init:` entry. The orchestrato
 
 ```typescript
 // Simple branch extraction
-context: (event) => event.targetBranch;
+context: (event) => event.targetBranch ?? 'main';
 
 // Object literal with string operations
-env: (event) => ({ BRANCH: event.targetBranch });
+env: (event) => ({ BRANCH: event.targetBranch ?? 'main' });
 
 // Concatenation with event data
 concurrencyGroup: (event) => `deploy-${event.targetBranch}`;
 
 // Local variables and safe globals
 context: (event) => {
-  const parts = event.targetBranch.split('/');
+  const parts = (event.targetBranch ?? 'main').split('/');
   return parts[parts.length - 1];
 };
 
 // Async lookups, module access, and process/global reads all work
-context: async (event) => await lookupEnv(event.targetBranch);
+context: async (event) => await lookupEnv(event.targetBranch ?? 'main');
 env: (event) => ({ DEFAULT_ENV: process.env.DEFAULT_ENV ?? 'staging' });
 ```
 
 ## Performance
 
-| Value                    | Overhead  | Example                                  |
-| ------------------------ | --------- | ---------------------------------------- |
-| Static value             | None      | `context: 'staging'`                     |
-| Dynamic value (function) | Init step | `context: (event) => event.targetBranch` |
+| Value                    | Overhead  | Example                                            |
+| ------------------------ | --------- | -------------------------------------------------- |
+| Static value             | None      | `context: 'staging'`                               |
+| Dynamic value (function) | Init step | `context: (event) => event.targetBranch ?? 'main'` |
 
 A static value is baked into the lock file and needs no init step. A dynamic value always resolves through the agent's init step, so reach for a function only when the value genuinely depends on the event.
 
@@ -71,4 +71,5 @@ A static value is baked into the lock file and needs no init step. A dynamic val
 - **Prefer static values when you can.** Most context and env values are the same on every event; only make them dynamic when they truly depend on the event payload.
 - **A runtime error in a dynamic function fails the job.** If your function throws when the init step runs it (e.g., accessing a property on `undefined`), the job fails immediately.
 - **See [how your workflow code executes](./execution-model.md)** for the full picture of where dynamic values run relative to rules, hooks, and step bodies.
+- **Give an optional field a fallback.** `targetBranch` is absent on events that name no branch, so its type is `string | undefined`, and `context` and `env` values must be strings.
 - **The event parameter is the normalized event envelope** — the same shape rules receive as `ctx.event`: `{ type, action, targetBranch, sourceBranch, changedFiles, payload, … }` (see the [event payload reference](./sdk/event-payloads.md) for the complete schema). Narrow on `event.type` (`'push'`, `'pull_request'`, `'tag'`, …) to branch per trigger kind. The raw provider webhook body is nested at `event.payload` (for GitHub pushes: `payload.ref`, `payload.after`, `payload.repository`, …).

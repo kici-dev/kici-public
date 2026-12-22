@@ -8,13 +8,16 @@
  * Secret path mapping: ${basePath}/${orgId}/${scope} within the KV v2 mount.
  */
 import Vault from 'hashi-vault-js';
+import { z } from 'zod';
 import type { SecretStore } from '@kici-dev/engine';
 import type { Logger } from '@kici-dev/shared';
+
+export const VaultAuthMethod = z.enum(['approle', 'token']);
 
 export interface VaultConfig {
   /** Vault server URL (e.g., 'http://vault:8200'). */
   vaultUrl: string;
-  authMethod: 'approle' | 'token';
+  authMethod: z.infer<typeof VaultAuthMethod>;
   /** AppRole role ID (required for 'approle' auth). */
   roleId?: string;
   /** AppRole secret ID (required for 'approle' auth). */
@@ -28,6 +31,37 @@ export interface VaultConfig {
   /** Base path within mount (e.g., 'kici/secrets'). */
   basePath: string;
 }
+
+/**
+ * The vault backend config the admin API accepts. It refuses a config that
+ * `VaultSecretStore` cannot be built from, or cannot log in with. Unknown keys
+ * are kept, so the stored config is the config the caller sent.
+ */
+export const vaultConfigSchema = z
+  .looseObject({
+    vaultUrl: z.url({ protocol: /^https?$/, error: 'vaultUrl must be an http or https URL' }),
+    authMethod: VaultAuthMethod.optional(),
+    roleId: z.string().min(1).optional(),
+    secretId: z.string().min(1).optional(),
+    token: z.string().min(1).optional(),
+    namespace: z.string().optional(),
+    mountPath: z.string().min(1).optional(),
+    basePath: z.string().optional(),
+  })
+  .superRefine((config, ctx) => {
+    // The store logs in with AppRole for each auth method other than 'token'.
+    if (config.authMethod === VaultAuthMethod.enum.token) {
+      if (!config.token) {
+        ctx.addIssue({ code: 'custom', path: ['token'], message: 'token auth requires token' });
+      }
+    } else if (!config.roleId || !config.secretId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['roleId'],
+        message: 'approle auth requires roleId and secretId',
+      });
+    }
+  });
 
 interface AuthState {
   token: string;
@@ -88,7 +122,7 @@ export class VaultSecretStore implements SecretStore {
    * Authenticate with Vault and cache the token with TTL tracking.
    */
   private async authenticate(): Promise<string> {
-    if (this.config.authMethod === 'token') {
+    if (this.config.authMethod === VaultAuthMethod.enum.token) {
       if (!this.config.token) {
         throw new Error('Vault token auth requires a token');
       }

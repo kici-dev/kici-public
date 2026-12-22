@@ -107,7 +107,7 @@ describeWithTestDb<Database>(
     function realResolver() {
       return buildContextSecretResolver({
         pgSecretStore,
-        backendStores: new Map([['pg', {} as SecretStore]]),
+        loadBackendStores: async () => new Map([['pg', {} as SecretStore]]),
         db,
         auditLogger: { log: async () => undefined } as unknown as AuditLogger,
         logger: { info() {}, warn() {}, error() {}, debug() {} } as unknown as Logger,

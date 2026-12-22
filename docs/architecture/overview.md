@@ -3,7 +3,7 @@ title: Architecture overview
 description: Three-tier relay model, package structure, and component responsibilities
 ---
 
-KiCI uses a three-tier relay model that separates webhook routing from code execution. Customer code never leaves customer infrastructure -- the Platform tier handles only webhook verification and routing, while the orchestrator and agent tiers run on customer-managed servers.
+KiCI uses a three-tier relay model that separates webhook routing from code execution. Customer code never leaves customer infrastructure -- the Platform tier handles only webhook routing, while the orchestrator and agent tiers run on customer-managed servers.
 
 ## Three-tier relay model
 
@@ -175,7 +175,7 @@ Unscoped wrapper package that ships two binaries: `kici-admin`, which runs `runC
 
 ## Package dependency graph
 
-The following diagram shows how `@kici` packages depend on each other. Solid arrows are direct dependencies; dashed arrows are peer or dev dependencies (labeled).
+The following diagram shows how the KiCI packages depend on each other. Solid arrows are direct dependencies; dashed arrows are peer or dev dependencies (labeled).
 
 ```mermaid
 flowchart TD
@@ -217,7 +217,7 @@ flowchart TD
     KICIADMIN --> AGENT
 ```
 
-**Leaf packages** (no `@kici` dependencies): `@kici-dev/core` and `@kici-dev/engine`. These can be tested and built independently. `@kici-dev/shared` builds on `@kici-dev/core` (which it re-exports) and on `@kici-dev/engine` for shared vocabularies. The dashboard depends on `@kici-dev/engine` for shared types (protocol schemas, execution status enums) and imports the Platform's API type definitions as a dev dependency, but communicates with backend services at runtime via HTTP/WebSocket, not at compile time.
+**Leaf packages** (no `@kici-dev/*` dependencies): `@kici-dev/core` and `@kici-dev/engine`. These can be tested and built independently. `@kici-dev/shared` builds on `@kici-dev/core` (which it re-exports) and on `@kici-dev/engine` for shared vocabularies. The dashboard depends on `@kici-dev/engine` for shared types (protocol schemas, execution status enums) and imports the Platform's API type definitions as a dev dependency. At runtime it communicates with backend services via HTTP/WebSocket, not at compile time.
 
 **Runtime tiers** (Platform, orchestrator, agent) all depend on `@kici-dev/engine` for shared business logic and `@kici-dev/shared` for utilities. Only the agent depends on `@kici-dev/sdk` (it loads workflow definitions at runtime).
 

@@ -127,7 +127,7 @@ When the agent reconnects and flushes buffered messages, it inserts a gap marker
 If buffer overflow occurred during the outage:
 
 ```
---- Orchestrator offline for 120s. Replaying 0 buffered events and 5000 buffered log lines. 2847 log lines dropped due to buffer overflow. ---
+--- Orchestrator offline for 120s. Replaying 0 buffered events and 10000 buffered log lines. 2847 log lines dropped due to buffer overflow. ---
 ```
 
 ### Buffer limits
@@ -174,14 +174,14 @@ When the orchestrator starts (or restarts), it must handle jobs from the previou
 
 ### Grace period expiry
 
-| Aspect        | Behavior                                                                                |
-| ------------- | --------------------------------------------------------------------------------------- |
-| Trigger       | Recovery timer fires (agent did not reconnect within grace period)                      |
-| Job outcome   | Permanently failed                                                                      |
-| Error message | "Job failed: agent disconnected and did not reconnect within the recovery window"       |
-| DB transition | `recovering -> failed` (via `markFailedIfRecovering` -- optimistic concurrency)         |
-| Partial logs  | Any logs received before the outage are preserved in the execution report               |
-| Scaler        | `onJobFailedPermanently` callback notifies the scaler to avoid spinning up replacements |
+| Aspect        | Behavior                                                                                              |
+| ------------- | ----------------------------------------------------------------------------------------------------- |
+| Trigger       | Recovery timer fires (agent did not reconnect within grace period)                                    |
+| Job outcome   | Permanently failed                                                                                    |
+| Error message | "Job failed: agent disconnected and did not reconnect within the recovery window"                     |
+| DB transition | `recovering -> failed` (via `markFailedIfRecovering` -- optimistic concurrency)                       |
+| Partial logs  | Any logs received before the outage are preserved in the execution report                             |
+| Run state     | `onJobFailedPermanently` callback marks the job failed in the execution tracker and cancels its steps |
 
 ### Scaler-managed agent disconnect
 

@@ -99,15 +99,16 @@ That's the entire setup. The agent can now call the tools below.
 - `trigger_run` — run a registered workflow ("run now").
 - `rerun_run` — re-run a completed run.
 - `cancel_run` — cancel an in-progress run.
-- `approve_run` — approve a held approval gate for a run (name the run, plus
-  `job`/`step` to disambiguate when it has multiple holds). Requires
-  `runs:write` **and** the permission matching the hold's type — `ci_trust:write`
-  for a security hold, `contexts:admin` for a wait-timer hold, `contexts:write`
-  otherwise. That is the same rule the dashboard and the `kici` CLI answer to,
-  so an agent cannot release a hold a person with the same grants could not.
-  Grant agent credentials accordingly.
-- `reject_run` — reject a held approval gate; a `reason` is required. Gated
-  identically to `approve_run`.
+- `approve_run` — approve a held approval gate for a run. Name the run. When it
+  has multiple holds, also pass `job`, `step`, `holdType` or `holdId` to select
+  one; a single job can carry two holds. Requires `runs:write` **and** the
+  permission matching the hold's type — `ci_trust:write` for a security hold,
+  `contexts:admin` for a wait-timer hold, `contexts:write` otherwise. That is
+  the same rule the dashboard and the `kici` CLI answer to, so an agent cannot
+  release a hold a person with the same grants could not. Grant agent credentials
+  accordingly.
+- `reject_run` — reject a held approval gate; a `reason` is required. It selects
+  the hold and checks permissions the same way as `approve_run`.
 - `cancel_runs_by_branch` — cancel all in-progress runs on a branch (bounded —
   up to 100 per call; a `truncated` flag tells the agent to re-invoke).
 

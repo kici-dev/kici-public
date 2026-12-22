@@ -36,6 +36,7 @@
  */
 
 import type pg from 'pg';
+import { z } from 'zod';
 import { createLogger, toErrorMessage } from '@kici-dev/shared';
 import type { GenericSourceManager } from './generic-sources.js';
 import type { ProviderRegistry } from '../provider-registry.js';
@@ -47,8 +48,13 @@ import {
   registerProviderBundleForSource,
 } from './register-source-bundle.js';
 import { NotifyListener } from '../db/notify-listener.js';
+import { genericSourceChangesAppliedTotal } from '../metrics/prometheus.js';
 
 const logger = createLogger({ prefix: 'generic-sources-listener' });
+
+/** The `action` label of `kici_orch_generic_source_changes_applied_total`. */
+export const GenericSourceChangeAction = z.enum(['upsert', 'remove']);
+export type GenericSourceChangeAction = z.infer<typeof GenericSourceChangeAction>;
 
 export interface GenericSourcesChangeListenerOptions {
   /** Raw pg pool — a dedicated PoolClient is checked out for LISTEN. */
@@ -171,6 +177,9 @@ export class GenericSourcesChangeListener {
             routingKey,
             removed,
           });
+          genericSourceChangesAppliedTotal.add(1, {
+            action: GenericSourceChangeAction.enum.remove,
+          });
           appliedChange = true;
           continue;
         }
@@ -186,6 +195,7 @@ export class GenericSourcesChangeListener {
           clusterSettings: this.opts.clusterSettings,
           scalerBackendType: this.opts.scalerBackendType,
         });
+        genericSourceChangesAppliedTotal.add(1, { action: GenericSourceChangeAction.enum.upsert });
         appliedChange = true;
       } catch (err) {
         logger.error('Failed to apply generic-source change', {

@@ -181,6 +181,7 @@ export default workflow('org-lint', {
   ],
   jobs: [
     job('lint', {
+      runsOn: ['kici:os:linux'],
       steps: [
         step('run-lint', async ({ $ }) => {
           await $`npm run lint`;

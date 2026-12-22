@@ -132,12 +132,19 @@ describe('registerOrchestratorScheduledJob', () => {
     ).toThrow(/intervalMs must be > 0/);
   });
 
-  it('triggerNow while a tick is in flight joins the same run', async () => {
-    let resolve: (() => void) | null = null;
+  it('triggerNow while a tick is in flight runs a fresh tick that sees state written after the call', async () => {
+    // The tick reads `rows` when it starts, as the cold-store archive reads its table.
+    const rows: string[] = [];
+    const seen: string[][] = [];
+    const releases: Array<() => void> = [];
+    let running = 0;
+    let overlapped = false;
     const handler = vi.fn(async () => {
-      await new Promise<void>((r) => {
-        resolve = r;
-      });
+      running += 1;
+      if (running > 1) overlapped = true;
+      seen.push([...rows]);
+      await new Promise<void>((r) => releases.push(r));
+      running -= 1;
     });
     const handle = registerOrchestratorScheduledJob({
       name: 'cleanup',
@@ -145,14 +152,45 @@ describe('registerOrchestratorScheduledJob', () => {
       handler,
       instanceId: 'orch-1',
     });
-    const p1 = handle.triggerNow();
-    const p2 = handle.triggerNow();
-    // Both promises share the same underlying run.
-    expect(resolve).not.toBeNull();
-    resolve!();
-    const [a, b] = await Promise.all([p1, p2]);
-    expect(a).toEqual(b);
+    const first = handle.triggerNow();
+    rows.push('seeded-after-first-tick-started');
+    const second = handle.triggerNow();
     expect(handler).toHaveBeenCalledTimes(1);
+    releases[0]();
+    await first;
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+    releases[1]();
+    const result = await second;
+    expect(result.ok).toBe(true);
+    // fails-when: the second trigger joins the in-flight tick, which read `rows` before the seed.
+    expect(seen[1]).toEqual(['seeded-after-first-tick-started']);
+    // breaks-if-wrong: the fresh tick must still wait for the in-flight one, never overlap it.
+    expect(overlapped).toBe(false);
+    handle.stop();
+  });
+
+  it('triggers that wait on the same in-flight tick share one fresh tick', async () => {
+    const releases: Array<() => void> = [];
+    const handler = vi.fn(async () => {
+      await new Promise<void>((r) => releases.push(r));
+    });
+    const handle = registerOrchestratorScheduledJob({
+      name: 'cleanup',
+      intervalMs: 60_000,
+      handler,
+      instanceId: 'orch-1',
+    });
+    const first = handle.triggerNow();
+    const second = handle.triggerNow();
+    const third = handle.triggerNow();
+    releases[0]();
+    await first;
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+    releases[1]();
+    const [b, c] = await Promise.all([second, third]);
+    expect(b).toEqual(c);
+    // fails-when: each waiting trigger starts its own tick, so the handler runs three times.
+    expect(handler).toHaveBeenCalledTimes(2);
     handle.stop();
   });
 });

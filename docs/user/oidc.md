@@ -185,13 +185,12 @@ authentication settings. The **provider URL** is your orchestrator's issuer
 (`KICI_ORCHESTRATOR_PROVENANCE_ISSUER`), and the **service account** is the one
 named by `service_slug`. The **required claims** pin which runs may
 authenticate. Pin `sub` to the build identity; for production add the fork
-conditions from the [claim table](#the-claim-set) below so a fork pull request
+condition from the [claim table](#the-claim-set) below so a fork pull request
 cannot exchange a token:
 
 ```
 sub: repo:acme/app:ref:main:workflow:publish
 is_fork: false
-head_repository: acme/app
 ```
 
 ### AWS
@@ -406,7 +405,6 @@ ran; it does not tell you whose code ran.
           "orch.example.com:aud": "sts.amazonaws.com",
           "orch.example.com:sub": "repo:acme/app:ref:main:workflow:upload",
           "orch.example.com:is_fork": "false",
-          "orch.example.com:head_repository": "acme/app",
           "orch.example.com:trust_tier": "trusted"
         }
       }
@@ -419,7 +417,8 @@ This grants the role only to a run on `main` in `acme/app`, from code in that
 same repository, triggered by an actor your orchestrator resolved as trusted.
 A fork pull request fails on every one of the extra conditions, and a run whose
 context did not resolve fails too — `'unresolved'` matches none of them, so the
-policy fails closed.
+policy fails closed. Do not pin `head_repository` in this statement: it is `''`
+for a push, so the condition would refuse every run on `main`.
 
 To let a same-repo pull request assume the role, add a second statement pinning
 `"sub": "repo:acme/app:pull_request"` alongside `"is_fork": "false"` and

@@ -25,7 +25,7 @@ This will:
 2. Create two `.kiciignore` files with sensible defaults: one at the repo root, which selects the working-tree files a remote run uploads, and one inside `.kici/`, which declares the paths the per-workflow content hash skips
 3. Let you choose from starter workflow templates (hello-world, pr-checks)
 4. Install dependencies using the package manager detected for your repo (npm, pnpm, or yarn)
-5. Update `.gitignore` to exclude `.kici/node_modules/`, and write `.kici/.gitignore` to keep the generated `types/` declarations untracked (`kici.lock.json` stays tracked — the orchestrator fetches it from your repo)
+5. Update `.gitignore` to exclude `.kici/node_modules/` and the local secrets file `.kici/.secrets`. Write `.kici/.gitignore` to keep the generated `types/` declarations untracked. `kici.lock.json` stays tracked, because the orchestrator fetches it from your repo
 6. Optionally install a pre-commit hook to auto-compile workflows
 
 The package manager is detected from your repo's `packageManager` field, lockfile, or the manager that invoked `kici`, defaulting to npm. Pass `--package-manager <npm|pnpm|yarn>` to override it.
@@ -178,7 +178,7 @@ Use `kici preview` to preview which workflows match a trigger event (dry-run, no
 npx kici preview pr:open
 ```
 
-Expected output (simplified):
+Expected output:
 
 ```
 🔍 DRY RUN - No commands will be executed
@@ -189,13 +189,21 @@ Workflow: ci
   ✓ Matched trigger 1
   Jobs (2):
     lint
-      runs-on: linux
+      runs-on: kici:os:linux
+      steps (2):
+        - install
+        - lint
     test
-      runs-on: linux
+      runs-on: kici:os:linux
+      needs: lint
+      steps (2):
+        - install
+        - run-tests
 
 Decision Summary:
 
   ci: ✓ matched
+    Matched trigger 1 (pr)
 
 ✓ Dry run complete
 ```
@@ -337,7 +345,7 @@ Or add the flag to your root `package.json`:
 
 ## Authoring KiCI workflows with LLM coding agents
 
-Your coding agent can own the full dev loop. Because workflows are real, typed TypeScript, coding agents reason over the SDK's `.d.ts` signatures instead of guessing a bespoke YAML DSL. They also verify their own pipelines with the same `kici preview` and `kici run <event> --local` loop you use, so there's no push-to-find-out round-trip. First-class agent context ships in the box, so an agent is briefed the moment it opens the project.
+Your coding agent can own the full dev loop. Because workflows are real, typed TypeScript, coding agents reason over the SDK's `.d.ts` signatures instead of guessing a bespoke YAML DSL. They also verify their own pipelines with the same `kici preview` and `kici run <event> --local` loop you use, so there's no push-to-find-out round-trip.
 
 KiCI ships first-class context for LLM coding agents (Claude Code, Cursor, Aider, etc.). When you scaffold a project with `kici init`, the CLI writes `.kici/AGENTS.md`, a one-page briefing that tells the agent:
 
@@ -390,8 +398,6 @@ SDK (define) -> Compiler (validate) -> Lock file -> Agent (execute)
 3. **Lock file**: A portable JSON file containing all workflow metadata. The lock file enables the orchestrator to evaluate triggers without cloning your repository.
 
 4. **Agent**: The agent receives dispatch instructions, clones your repository, and executes the steps defined in your workflows. Agents are self-hosted and label-routed.
-
-The lock file approach means the orchestrator stays git-agnostic -- it only needs the lock file to decide which jobs to run. The agent handles the actual code checkout and step execution.
 
 ## See also
 

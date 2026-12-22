@@ -1770,24 +1770,6 @@ export async function isSchemaCurrent(
 
 // ── Orchestrator DB direct helpers ──────────────────────────────────
 
-/**
- * Purge backends whose encrypted config no longer decrypts (e.g. after
- * KICI_SECRET_KEY rotated over a kept database). The default `pg` backend
- * carries the `config_encrypted = ''` sentinel, which loadAllStores() never
- * decrypts, so it is kept: everything relies on it being registered.
- */
-export async function purgeSecretBackendsDirect(databaseUrl: string): Promise<{ deleted: number }> {
-  const pool = createPool(databaseUrl);
-  try {
-    const result = await pool.query(
-      "DELETE FROM secret_backends WHERE config_encrypted IS NOT NULL AND config_encrypted <> ''",
-    );
-    return { deleted: result.rowCount ?? 0 };
-  } finally {
-    await pool.end();
-  }
-}
-
 /** Delete the peer credentials whose instance_id is NOT LIKE `keepInstanceIdPattern`. */
 export async function prunePeerCredentialsDirect(
   databaseUrl: string,

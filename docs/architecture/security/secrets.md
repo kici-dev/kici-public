@@ -92,7 +92,7 @@ This ensures zero-downtime during rolling restarts: instances with the new key c
 
 **Rotation sweeps:** a single `rotate-key` invocation runs one separately-committed sweep per master-key-wrapped store. The stores are `scoped_secrets`, `config_versions`, `secret_backends` (external secret-backend configs), `orchestrator_signing_keys`, `dashboard_encryption_keys`, `run_ephemeral_keys`, `run_secret_outputs`, and the sealed secrets of queued and waiting jobs. Each uses the same dual-key fallback for decrypt and re-encrypts under the current key at `max(keyVersion) + 1`. Each sweep after `scoped_secrets` runs in its own transaction, so a problem in one store cannot roll back a successful secrets rotation. A row that neither key opens is counted and skipped rather than aborting the sweep.
 
-**Backend-config self-heal:** secret-backend connection configs also decrypt with dual-key fallback on the load path. When a backend row decrypts only under the old key at boot (a config stranded by an earlier rotation), it is transparently re-sealed under the current key while `oldMasterKey` is configured. A row decryptable under neither key fails startup loud rather than being silently dropped.
+**Backend-config self-heal:** secret-backend connection configs also decrypt with dual-key fallback on the load path. When a backend row decrypts only under the old key at boot (a config stranded by an earlier rotation), it is transparently re-sealed under the current key while `oldMasterKey` is configured. The orchestrator never silently drops a row that neither key decrypts: the row becomes an unavailable backend (see [Backend routing](#backend-routing)).
 
 **Configuration:**
 
@@ -132,24 +132,28 @@ Tables:
 
 ### Vault backend
 
-The Vault backend delegates secret storage to HashiCorp Vault's KV v2 engine. Each context maps to a Vault path:
+The Vault backend delegates secret storage to HashiCorp Vault's KV v2 engine. Each secret scope maps to one Vault path:
 
 ```
-{mountPath}/data/{basePath}/{contextId}
+{mountPath}/data/{basePath}/{orgId}/{scope}
 ```
 
-Vault-backed secrets use the `backend_type` field on `scoped_secrets` rows to route operations to the Vault backend.
+Vault holds these secrets in full. The orchestrator database stores no `scoped_secrets` row for them.
 
 ### Backend routing
 
-Secret operations are routed to the correct backend based on the `backend_type` field on each `scoped_secrets` row:
+The backend qualifier of the scope routes each secret operation:
 
 ```
-backend_type === 'pg'    --> PgSecretStore
-backend_type === 'vault' --> VaultSecretStore
+openbao-prod:deploy/aws --> the backend registered as `openbao-prod`
+deploy/aws              --> the default `pg` backend
 ```
 
-The orchestrator initializes available backends at startup and registers them in a `Map<string, SecretStore>`.
+The `backend_type` column of a `secret_backends` row selects the store class that the registry builds for that backend: `PgSecretStore` or `VaultSecretStore`.
+
+The job secret resolver gets the backend stores, a `Map<string, SecretStore>` keyed by backend name, for each resolution. `LiveBackendStores` reads the enabled `secret_backends` rows from the database on each call, so a backend that an operator adds or removes through any peer of a cluster applies to the next job. It rebuilds the stores only when a hash of the rows changes, so a Vault store does not log in again for each job. When two calls overlap, it keeps the result of the call that started last. The `pg` entry is always the configured `PgSecretStore`.
+
+The registry builds each row on its own. A row that does not decrypt under the configured master keys, or whose config is not valid for its backend type, becomes an `UnavailableBackendStore`, and the orchestrator logs an error that names the backend. Each operation on that store rejects with the build error. The resolver records the backend as failed, and its scoped-failure check fails only the jobs whose bindings can depend on it. The same rule applies at startup and at runtime, so one bad row never stops the orchestrator or the jobs that bind other backends. The admin API refuses a config that is not valid for its backend type with HTTP 400.
 
 ## Access control
 
@@ -176,7 +180,7 @@ Resolution steps:
 
 1. Get the secret scope bindings of the matched row (`id`)
 2. Load all scoped secrets for the org (across every registered backend, each scope prefixed with its backend name)
-3. Match and merge by the precedence tuple `(host specificity, scope depth)` -- a per-host binding beats a fleet-wide one, then longest scope path wins (via the engine's `resolveSecretsForContext`, which delegates precedence to `resolveSecretsWithProvenance`)
+3. Match and merge by the precedence tuple `(host specificity, scope depth)` -- a per-host binding beats a fleet-wide one, then longest scope path wins (via the engine's `resolveSecretsWithProvenance`)
 4. Return a flat `Record<string, string>` of decrypted secrets
 
 The optional `hostCtx` carries a fan-out child's identity. When supplied, each binding is gated by its `host_pattern` and its `scope_pattern` is templated per-child (`${agentId}` / `${host}` / `${label:NAME}`); when omitted, only fleet-wide (`'**'`) non-templated bindings contribute. `resolveForContextWithMeta` returns the same resolution with per-key provenance instead of bare values. The optional `attribution` names the run and job in the audit entry; the dispatch path leaves it unset.
@@ -317,19 +321,19 @@ On first startup with `KICI_SECRET_KEY`, the orchestrator generates a bootstrap 
 
 ## Audit logging
 
-All admin operations and dispatch-time access checks are logged to `secret_audit_log`:
+`secret_audit_log` records secret writes, scope changes, key rotations and secret-output reveals. It also records the secret resolves of jobs: every denied one, and a 1% sample of the allowed ones.
 
-| Field               | Description                                                     |
-| ------------------- | --------------------------------------------------------------- |
-| `action`            | Operation type (createContext, setSecret, resolveSecrets, etc.) |
-| `context_name`      | Context involved                                                |
-| `routing_key`       | Routing key scope                                               |
-| `secret_keys`       | Array of key names involved (no values)                         |
-| `outcome`           | `allowed` or `denied`                                           |
-| `user_id`           | Token ID that performed the operation                           |
-| `role`              | Role of the token                                               |
-| `run_id` / `job_id` | Associated execution (for dispatch-time entries)                |
-| `metadata`          | Additional context (JSONB)                                      |
+| Field               | Description                                                  |
+| ------------------- | ------------------------------------------------------------ |
+| `action`            | Operation type (`setSecret`, `renameScope`, `resolve`, etc.) |
+| `context_name`      | Context involved                                             |
+| `routing_key`       | Routing key scope                                            |
+| `secret_keys`       | Array of key names involved (no values)                      |
+| `outcome`           | `allowed` or `denied`                                        |
+| `user_id`           | Token ID that performed the operation                        |
+| `role`              | Role of the token                                            |
+| `run_id` / `job_id` | Associated execution (for dispatch-time entries)             |
+| `metadata`          | Additional context (JSONB)                                   |
 
 ## Security considerations
 

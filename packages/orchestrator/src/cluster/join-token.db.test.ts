@@ -418,5 +418,69 @@ describeWithTestDb<any>(
       });
       expect(await manager.readByHash('0'.repeat(64))).toBeNull();
     });
+
+    // fails-when: the createdBy filter is ignored, or the record omits the consuming instance.
+    it('listTokens returns the rows of one attribution, newest first, with consumption state', async () => {
+      const older = await manager.createToken({
+        orgId: 'org-a',
+        routingKey: 'github:list',
+        createdBy: 'lister',
+      });
+      const newer = await manager.createToken({
+        orgId: 'org-a',
+        routingKey: 'github:list',
+        createdBy: 'lister',
+        role: OrchRole.enum.worker,
+      });
+      await manager.createToken({ orgId: 'org-a', routingKey: 'github:list', createdBy: 'other' });
+      await pool.query(
+        `UPDATE join_tokens SET created_at = now() - interval '1 minute' WHERE token_hash = $1`,
+        [tokenHashOf(parseToken(older).secretHex)],
+      );
+      await manager.validateAndConsumeToken(newer, 'coord-A', 'peer-9');
+
+      const listed = await manager.listTokens({ createdBy: 'lister' });
+      expect(listed.map((t) => [t.role, t.consumedByInstance])).toEqual([
+        [OrchRole.enum.worker, 'peer-9'],
+        [OrchRole.enum.coordinator, null],
+      ]);
+      expect(listed[0]).toMatchObject({
+        orgId: 'org-a',
+        routingKey: 'github:list',
+        createdBy: 'lister',
+        consumedBy: 'coord-A',
+      });
+      expect(listed[0].consumedAt).toBeInstanceOf(Date);
+      expect(await manager.listTokens()).toHaveLength(3);
+    });
+
+    // fails-when: a revoke deletes beyond its selector, or a revoked token still claims.
+    // breaks-if-wrong: the token of another attribution still joins after the revoke.
+    it('revokeTokens deletes by attribution or by id, and a revoked token no longer claims', async () => {
+      const revokedToken = await manager.createToken({
+        orgId: 'org-a',
+        routingKey: 'github:rev',
+        createdBy: 'revoked',
+      });
+      await manager.createToken({ orgId: 'org-a', routingKey: 'github:rev', createdBy: 'revoked' });
+      const keptToken = await manager.createToken({
+        orgId: 'org-a',
+        routingKey: 'github:rev',
+        createdBy: 'kept',
+      });
+
+      expect(await manager.revokeTokens({ createdBy: 'revoked' })).toBe(2);
+      await expect(manager.validateAndConsumeToken(revokedToken, 'coord-A', 'p1')).rejects.toThrow(
+        INVALID_JOIN_TOKEN_MESSAGE,
+      );
+      await expect(
+        manager.validateAndConsumeToken(keptToken, 'coord-A', 'p2'),
+      ).resolves.toMatchObject({ role: OrchRole.enum.coordinator });
+
+      const [kept] = await manager.listTokens({ createdBy: 'kept' });
+      expect(await manager.revokeTokens({ id: randomUUID() })).toBe(0);
+      expect(await manager.revokeTokens({ id: kept.id })).toBe(1);
+      expect(await manager.listTokens()).toEqual([]);
+    });
   },
 );

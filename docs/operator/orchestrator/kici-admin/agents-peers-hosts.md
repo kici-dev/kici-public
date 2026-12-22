@@ -60,6 +60,8 @@ Produces a self-contained agent + Node payload so a fresh host can be brought up
 
 ```bash
 kici-admin peer create-token [--role coordinator|worker] [--expiry-hours <n>] [--org <id>] [--routing-key <key>] [--created-by <actor>] [--json]
+kici-admin peer list-tokens [--created-by <actor>] [--json]
+kici-admin peer revoke-tokens --id <id> | --created-by <actor> [--json]
 kici-admin peer list [--json]
 kici-admin peer revoke --instance-id <id>
 kici-admin peer revoke-all --confirm
@@ -68,11 +70,13 @@ kici-admin peer prune-credentials --filter <pattern> --database-url <url> [--jso
 kici-admin peer reset-raft-state --database-url <url> [--json]
 ```
 
-Manages peer credentials for multi-orchestrator clusters. These commands access the database directly (not via the admin API), except `forget`. `forget` goes through the admin API of the running coordinators. It removes a peer that left the cluster from each coordinator's live peer list and leaves its credential as it is (see [Managing peers](../clustering.md#managing-peers)). `create-token`, `list`, `revoke` and `revoke-all` read the database URL from `KICI_DATABASE_URL` only; `prune-credentials` and `reset-raft-state` also accept `--database-url`.
+Manages peer credentials for multi-orchestrator clusters. These commands access the database directly (not via the admin API), except `forget`. `forget` goes through the admin API of the running coordinators. It removes a peer that left the cluster from each coordinator's live peer list and leaves its credential as it is (see [Managing peers](../clustering.md#managing-peers)). `create-token`, `list-tokens`, `revoke-tokens`, `list`, `revoke` and `revoke-all` read the database URL from `KICI_DATABASE_URL` only; `prune-credentials` and `reset-raft-state` also accept `--database-url`.
 
 - `create-token` generates a join token (defaults: coordinator role, 1-hour expiry, org-id `default`, routing-key `default`, attribution `cli`).
   - `--created-by <actor>` sets the `join_tokens.created_by` audit attribution. Defaults to `cli`; a deploy script can pass its own name, e.g. `deploy-script`, so its join tokens are distinguishable from ad-hoc operator ones.
   - `--json` prints a single JSON object (`{ token, role, orgId, routingKey, expiresAt }`) on stdout instead of the human-readable multi-line output, so callers can pipe it through `JSON.parse` without stripping prose. This is what lets a deploy script mint a token and hand it straight to a joining peer when bootstrapping an HA cluster unattended.
+- `list-tokens` lists the join tokens, newest first: the id, role, org, routing key, attribution, expiry and the peer that consumed each one. It never shows the token itself. `--created-by <actor>` keeps only the tokens of one attribution.
+- `revoke-tokens` deletes join tokens: one token with `--id <id>`, or every token of one attribution with `--created-by <actor>`. Give exactly one of the two. A revoked token can no longer join a peer, and the peer that consumed it can no longer present it again. The credentials that a join already issued stay valid: use `revoke` for those. `--json` prints `{ revoked }`.
 - `revoke` refuses the peer's next connection attempt. It does not close the peer's open connections.
 - `revoke-all` requires `--confirm` as a safety guard.
 - `prune-credentials` (direct-DB only, destructive) deletes every `peer_credentials` row whose `instance_id` does **not** match the `--filter` SQL `LIKE` pattern (e.g. `--filter 'cluster-b-%'` keeps the peers of the new cluster and removes everything else). HTTP mode is intentionally unsupported: run it as a preflight step while the orchestrator is stopped.
@@ -480,6 +484,19 @@ Synopsis: `kici-admin peer list [options]`
 | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `--json` | `false` | Emit JSON { peers: [{ id, instanceId, role, selfIssued, createdAt, lastSeenAt, lastValidatedBy, expiresAt }] } on stdout |
 
+### `kici-admin peer list-tokens`
+
+List join tokens, newest first (the token itself is never shown)
+
+Synopsis: `kici-admin peer list-tokens [options]`
+
+**Options**
+
+| Option                 | Default | Description                                                                                                                                    |
+| ---------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--created-by <actor>` |         | Only tokens created with this --created-by attribution                                                                                         |
+| `--json`               | `false` | Emit JSON { tokens: [{ id, role, orgId, routingKey, createdBy, createdAt, expiresAt, consumedAt, consumedBy, consumedByInstance }] } on stdout |
+
 ### `kici-admin peer prune-credentials`
 
 DELETE peer_credentials rows whose instance_id does NOT LIKE <filter> (direct-DB only, destructive). Intended as a warm-deploy preflight to wipe stale peer credentials while keeping selected peers. HTTP mode is intentionally unsupported: the call site runs while the orchestrator is stopped, mirroring peer reset-raft-state.
@@ -530,5 +547,19 @@ Synopsis: `kici-admin peer revoke-all [options]`
 | Option      | Default | Description                                |
 | ----------- | ------- | ------------------------------------------ |
 | `--confirm` |         | Confirm revocation of all peer credentials |
+
+### `kici-admin peer revoke-tokens`
+
+Delete join tokens so they can no longer join a peer (credentials already issued stay valid)
+
+Synopsis: `kici-admin peer revoke-tokens [options]`
+
+**Options**
+
+| Option                 | Default | Description                                           |
+| ---------------------- | ------- | ----------------------------------------------------- |
+| `--id <id>`            |         | Revoke the join token with this id                    |
+| `--created-by <actor>` |         | Revoke every join token created with this attribution |
+| `--json`               | `false` | Emit JSON { revoked } on stdout                       |
 
 <!-- END GENERATED: kici-admin-agents-peers-hosts -->

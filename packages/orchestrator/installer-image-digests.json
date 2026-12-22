@@ -1,7 +1,7 @@
 {
-  "version": "0.30.0",
+  "version": "0.31.0",
   "images": {
-    "kici-agent": "sha256:9cc6cc59df4b124cb9d79a953b68e646cd85b2e53a81e89a66221e9d5a3f93cf",
-    "kici-orchestrator": "sha256:b7d265efc218c670dc12d31a4e6bbc69f0037e8c8cbecdbbd4ebe7fe375a5202"
+    "kici-agent": "sha256:45c8f150b587110e4b640db04f6bfd1106af1c90fa53af890a147e874a5ca0ac",
+    "kici-orchestrator": "sha256:9ea504fa511b2d6d064ee5ab175a5e3915710d15a9dbc4d02ad52df3396c4192"
   }
 }

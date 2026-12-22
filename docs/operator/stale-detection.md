@@ -26,13 +26,13 @@ Agents send a `job.heartbeat` message every 60 seconds (configurable) for each r
 
 ## Configuration
 
-All stale detection parameters are configured via environment variables on the **orchestrator**.
+The stale detector reads its parameters from environment variables on the **orchestrator**. The agent reads `KICI_JOB_HEARTBEAT_INTERVAL_MS` too: the agent's value sets how often it sends heartbeats, and the orchestrator's value sets the interval in the stale threshold. The orchestrator does not send its value to the agents, so set the same value on both.
 
-| Variable                                   | Default | Description                                                      |
-| ------------------------------------------ | ------- | ---------------------------------------------------------------- |
-| `KICI_STALE_DETECTOR_SCAN_INTERVAL_MS`     | `60000` | How often the detector scans for stale runs (milliseconds)       |
-| `KICI_STALE_DETECTOR_THRESHOLD_MULTIPLIER` | `2`     | Multiplier applied to heartbeat interval for the stale threshold |
-| `KICI_JOB_HEARTBEAT_INTERVAL_MS`           | `60000` | How often agents send per-job heartbeats (milliseconds)          |
+| Variable                                   | Read by             | Default | Description                                                                                                                  |
+| ------------------------------------------ | ------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `KICI_STALE_DETECTOR_SCAN_INTERVAL_MS`     | orchestrator        | `60000` | How often the detector scans for stale runs (milliseconds)                                                                   |
+| `KICI_STALE_DETECTOR_THRESHOLD_MULTIPLIER` | orchestrator        | `2`     | Multiplier applied to heartbeat interval for the stale threshold                                                             |
+| `KICI_JOB_HEARTBEAT_INTERVAL_MS`           | orchestrator, agent | `60000` | On the agent, how often it sends per-job heartbeats. On the orchestrator, the interval in the stale threshold (milliseconds) |
 
 ### Derived stale threshold
 
@@ -46,16 +46,16 @@ With defaults: `60,000ms x 2 = 120,000ms (2 minutes)`.
 
 ### Platform tier behaviour (informational)
 
-The Platform tier also performs stale-orchestrator detection: when an orchestrator disconnects from the Platform relay and does not reconnect within ~5 minutes, runs whose routing keys belong to that orchestrator are marked `failed`. This tier is not operator-configurable — its thresholds are managed by the hosted Platform.
+The Platform tier also performs stale-orchestrator detection: when an orchestrator disconnects from the Platform relay and does not reconnect within ~5 minutes, runs whose routing keys belong to that orchestrator are marked `failed`. A `kici run remote` run has no registered routing key. If another orchestrator of the organization is connected, such a run is marked `failed` only when the lost orchestrator reported its jobs. A run whose jobs a connected orchestrator reported stays untouched. This tier is not operator-configurable — its thresholds are managed by the hosted Platform.
 
 ## Tuning guidance
 
 ### Faster detection
 
-Lower the heartbeat interval for faster stale detection at the cost of more DB writes:
+Lower the heartbeat interval for faster stale detection at the cost of more DB writes. Set `KICI_JOB_HEARTBEAT_INTERVAL_MS` on every agent as well as on the orchestrator. An orchestrator with a lower value than its agents marks healthy jobs as stale.
 
 ```bash
-KICI_JOB_HEARTBEAT_INTERVAL_MS=30000         # 30s heartbeat
+KICI_JOB_HEARTBEAT_INTERVAL_MS=30000         # 30s heartbeat (orchestrator and agents)
 KICI_STALE_DETECTOR_THRESHOLD_MULTIPLIER=2   # 60s detection
 KICI_STALE_DETECTOR_SCAN_INTERVAL_MS=30000   # 30s scan
 ```

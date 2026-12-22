@@ -287,7 +287,7 @@ import {
 import { BackendRegistry } from './secrets/backend-registry.js';
 import { configureJobSecretSealing } from './secrets/job-secret-seal.js';
 import { hasLiveCoordinatorPeer } from './cluster/live-coordinator-peer.js';
-import { loadRoutableStores } from './secrets/scope-routing.js';
+import { LiveBackendStores } from './secrets/live-backend-stores.js';
 import { BackendHealthChecker } from './secrets/backend-health.js';
 import { BackendSyncManager } from './secrets/backend-sync.js';
 import type { SecretStore } from '@kici-dev/engine';
@@ -599,7 +599,8 @@ export interface OrchestratorHooks {
    */
   onSecretsInitialized?: (ctx: {
     pgSecretStore: PgSecretStore;
-    backendStores: Map<string, SecretStore>;
+    /** Reads the backend registry on each call; see `LiveBackendStores`. */
+    loadBackendStores: () => Promise<ReadonlyMap<string, SecretStore>>;
     db: Kysely<Database>;
     auditLogger: AuditLogger;
   }) => SecretResolver | null;
@@ -1212,12 +1213,14 @@ async function initializeSecrets(
   // The `pg` entry is always the configured `pgSecretStore`, never the one the
   // registry synthesizes for the seeded row — only the configured instance
   // carries `pgCustomerSecrets`, the resolved key version and the old-master-key
-  // fallback. See `loadRoutableStores`.
-  const backendStores = await loadRoutableStores<SecretStore, AuditLogger>(
+  // fallback. See `loadRoutableStores`. Job resolution reads the registry per
+  // resolution, so a backend added or removed at runtime takes part at once.
+  const liveBackendStores = new LiveBackendStores<SecretStore, AuditLogger>(
     backendRegistry,
     auditLogger,
     pgSecretStore,
   );
+  const backendStores = await liveBackendStores.load();
 
   const healthChecker = new BackendHealthChecker(backendRegistry, logger);
   const syncManager = new BackendSyncManager(backendRegistry, logger);
@@ -1233,7 +1236,12 @@ async function initializeSecrets(
   syncManager.startPeriodicSync();
 
   const secretResolver =
-    hooks.onSecretsInitialized?.({ pgSecretStore, backendStores, db, auditLogger }) ?? null;
+    hooks.onSecretsInitialized?.({
+      pgSecretStore,
+      loadBackendStores: () => liveBackendStores.load(),
+      db,
+      auditLogger,
+    }) ?? null;
 
   const rbac = new RbacEnforcer();
   const tokenManager = new TokenManager(db);

@@ -217,8 +217,8 @@ Deferral preserves the attestation's truth:
   This is a binding **in addition to** the build-context cross-check, not
   instead of it. The hash proves the statement was not swapped; the cross-check
   proves the statement agrees with the run the token names. A hash-only rule
-  accepted a statement naming a release commit the build never touched, because
-  nothing compared the two.
+  would accept a statement that names a release commit the build never touched,
+  because nothing would compare the two.
 - **Checked before it is stored.** The orchestrator cross-checks a captured
   statement against its own run row BEFORE writing the outbox row. It recomputes
   the statement hash from the envelope bytes rather than trusting the reported

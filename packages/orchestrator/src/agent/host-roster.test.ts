@@ -14,7 +14,7 @@ import {
   stripReservedProperties,
 } from './host-roster.js';
 import { resolveRestartSpec } from '../ws/bringup-api.js';
-import type { LabelMatcher } from '@kici-dev/engine';
+import { InventoryLifecycleClass, type LabelMatcher } from '@kici-dev/engine';
 import { matchHostPattern } from '@kici-dev/engine/context/host-match';
 import { type Database, HostIdentitySource } from '../db/types.js';
 import { describeWithTestDb } from '@kici-dev/test-support/test-db';
@@ -43,7 +43,7 @@ describeWithTestDb<Database>(
       await store.upsert({
         agentId: 'a1',
         tokenId: null,
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: ['role:web'],
         hostname: 'web-01',
         platform: 'linux',
@@ -53,7 +53,7 @@ describeWithTestDb<Database>(
       await store.upsert({
         agentId: 'a1',
         tokenId: null,
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: ['role:web', 'gpu'],
         hostname: 'web-01',
         platform: 'linux',
@@ -70,7 +70,7 @@ describeWithTestDb<Database>(
       await store.upsert({
         agentId: 'Build-Box-01',
         tokenId: null,
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: [],
         hostname: 'Build-Box-01',
         platform: 'linux',
@@ -88,7 +88,7 @@ describeWithTestDb<Database>(
       const base = {
         agentId: 'a1',
         tokenId: null,
-        lifecycleClass: 'static' as const,
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: [],
         platform: 'linux',
         arch: 'x64',
@@ -102,7 +102,7 @@ describeWithTestDb<Database>(
       await store.upsert({
         agentId: 'a1',
         tokenId: null,
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: [],
         hostname: null,
         platform: 'linux',
@@ -116,7 +116,7 @@ describeWithTestDb<Database>(
       await store.upsert({
         agentId: 'a1',
         tokenId: null,
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: [],
         hostname: null,
         platform: 'linux',
@@ -132,7 +132,7 @@ describeWithTestDb<Database>(
       await store.upsert({
         agentId: 'a1',
         tokenId: null,
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: [],
         hostname: null,
         platform: 'linux',
@@ -184,7 +184,7 @@ describeWithTestDb<Database>(
         hostname: 'web-09',
       });
       const row = await store.get('web-09');
-      expect(row?.lifecycle_class).toBe('static');
+      expect(row?.lifecycle_class).toBe(InventoryLifecycleClass.enum.static);
       expect(row?.connected_instance_id).toBeNull();
       expect(JSON.parse(row!.labels)).toEqual(['role:web']);
     });
@@ -272,7 +272,7 @@ describeWithTestDb<Database>(
       await store.upsert({
         agentId: 'web-09',
         tokenId,
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: ['role:web'],
         hostname: 'web-09',
         platform: 'linux',
@@ -351,7 +351,7 @@ describeWithTestDb<Database>(
         store.upsert({
           agentId,
           tokenId: null,
-          lifecycleClass: 'static',
+          lifecycleClass: InventoryLifecycleClass.enum.static,
           labels: ['role:web'],
           hostname: 'agent-reported',
           platform: 'linux',
@@ -568,7 +568,7 @@ describeWithTestDb<Database>(
         await store.upsert({
           agentId: 'a-db',
           tokenId: null,
-          lifecycleClass: 'static',
+          lifecycleClass: InventoryLifecycleClass.enum.static,
           labels: ['role:db'],
           hostname: null,
           platform: 'linux',
@@ -707,7 +707,7 @@ describeWithTestDb<Database>(
         await store.upsert({
           agentId: 'a1',
           tokenId: null,
-          lifecycleClass: 'static',
+          lifecycleClass: InventoryLifecycleClass.enum.static,
           labels: ['role:web', 'kici:os:linux'],
           hostname: 'web-01',
           platform: 'linux',
@@ -717,7 +717,7 @@ describeWithTestDb<Database>(
         await store.upsert({
           agentId: 'a2',
           tokenId: null,
-          lifecycleClass: 'static',
+          lifecycleClass: InventoryLifecycleClass.enum.static,
           labels: ['role:db'],
           hostname: 'db-01',
           platform: 'linux',
@@ -754,7 +754,7 @@ describeWithTestDb<Database>(
         await store.upsert({
           agentId: 'a1',
           tokenId: null,
-          lifecycleClass: 'static',
+          lifecycleClass: InventoryLifecycleClass.enum.static,
           labels: ['Docker'],
           hostname: 'web-01',
           platform: 'linux',
@@ -783,7 +783,7 @@ describeWithTestDb<Database>(
           store.upsert({
             agentId,
             tokenId: null,
-            lifecycleClass: 'static',
+            lifecycleClass: InventoryLifecycleClass.enum.static,
             labels,
             hostname: agentId,
             platform: 'linux',
@@ -806,7 +806,7 @@ describeWithTestDb<Database>(
         await store.upsert({
           agentId: 'a1',
           tokenId: null,
-          lifecycleClass: 'static',
+          lifecycleClass: InventoryLifecycleClass.enum.static,
           labels: ['role:web'],
           hostname: 'web-01',
           platform: 'linux',
@@ -817,7 +817,7 @@ describeWithTestDb<Database>(
         expect(host.status).toBe(HostStatus.ready);
         expect(host.connectedInstanceId).toBe('orch-A');
         expect(host.host).toBe('web-01');
-        expect(host.lifecycleClass).toBe('static');
+        expect(host.lifecycleClass).toBe(InventoryLifecycleClass.enum.static);
       });
 
       it('returns a declared-but-absent static host as unreachable', async () => {
@@ -836,7 +836,7 @@ describeWithTestDb<Database>(
         await store.upsert({
           agentId: 'eph-1',
           tokenId: null,
-          lifecycleClass: 'ephemeral',
+          lifecycleClass: InventoryLifecycleClass.enum.ephemeral,
           labels: ['role:web'],
           hostname: 'eph-1',
           platform: 'linux',
@@ -846,7 +846,7 @@ describeWithTestDb<Database>(
         await store.markDisconnected('eph-1', 'orch-A');
         const [host] = await store.findMatching([[exact('role:web')]], [], grace);
         expect(host.status).toBe(HostStatus.stale);
-        expect(host.lifecycleClass).toBe('ephemeral');
+        expect(host.lifecycleClass).toBe(InventoryLifecycleClass.enum.ephemeral);
       });
     });
 
@@ -857,7 +857,7 @@ describeWithTestDb<Database>(
       const host = (over: Partial<Parameters<HostRosterStore['upsert']>[0]>) => ({
         agentId: 'h1',
         tokenId: null,
-        lifecycleClass: 'static' as const,
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: ['role:web'],
         hostname: 'h1',
         platform: 'linux',
@@ -879,7 +879,9 @@ describeWithTestDb<Database>(
         // with auth mode `none` every agent is `ephemeral`. Keying fan-out on the class
         // would fail every `runsOnAll` with "matched zero usable hosts"; keying on
         // `scaler_managed` keeps an ephemeral-classed fleet host a target.
-        await store.upsert(host({ agentId: 'authnone-1', lifecycleClass: 'ephemeral' }));
+        await store.upsert(
+          host({ agentId: 'authnone-1', lifecycleClass: InventoryLifecycleClass.enum.ephemeral }),
+        );
 
         const targets = await store.findFanoutTargets([[exact('role:web')]], [], grace);
         expect(targets.map((h) => h.agentId)).toEqual(['authnone-1']);
@@ -928,7 +930,7 @@ describeWithTestDb<Database>(
       const baseUpsert = (over: Partial<Parameters<HostRosterStore['upsert']>[0]>) => ({
         agentId: 'h1',
         tokenId: null,
-        lifecycleClass: 'static' as const,
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         labels: ['role:db'],
         hostname: 'h1',
         platform: 'linux',

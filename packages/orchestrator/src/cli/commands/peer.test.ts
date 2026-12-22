@@ -2,6 +2,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { runCli } from '../../__test-helpers__/cli.js';
 
 const mockCreateToken = vi.fn();
+const mockListTokens = vi.fn();
+const mockRevokeTokens = vi.fn();
 const mockListActive = vi.fn();
 const mockRevoke = vi.fn();
 const mockRevokeAll = vi.fn();
@@ -27,6 +29,8 @@ vi.mock('../../cluster/join-token.js', () => {
   return {
     JoinTokenManager: class MockJoinTokenManager {
       createToken = mockCreateToken;
+      listTokens = mockListTokens;
+      revokeTokens = mockRevokeTokens;
     },
     silenceJoinTokenLogger: mockSilenceJoinTokenLogger,
   };
@@ -161,6 +165,127 @@ describe('peer CLI commands', () => {
       await runCommand(['peer', 'create-token']);
 
       expect(mockSilenceJoinTokenLogger).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('list-tokens', () => {
+    const record = {
+      id: '0b0b6c2e-4f1a-4d3b-9a43-1c2d3e4f5a6b',
+      role: 'worker',
+      orgId: 'org-1',
+      routingKey: 'github:1',
+      createdBy: 'deploy-app',
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      expiresAt: new Date('2026-01-01T01:00:00Z'),
+      consumedAt: null,
+      consumedBy: null,
+      consumedByInstance: null,
+    };
+
+    // fails-when: --created-by does not reach the manager, or a date stays a Date object.
+    it('passes the attribution filter and emits ISO dates as JSON', async () => {
+      mockListTokens.mockResolvedValue([record]);
+
+      const { stdout } = await runCommand([
+        'peer',
+        'list-tokens',
+        '--created-by',
+        'deploy-app',
+        '--json',
+      ]);
+
+      expect(mockListTokens).toHaveBeenCalledWith({ createdBy: 'deploy-app' });
+      expect(JSON.parse(stdout)).toEqual({
+        tokens: [
+          {
+            ...record,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            expiresAt: '2026-01-01T01:00:00.000Z',
+          },
+        ],
+      });
+    });
+
+    it('lists every token in table format when no filter is set', async () => {
+      mockListTokens.mockResolvedValue([record]);
+
+      const { stdout } = await runCommand(['peer', 'list-tokens']);
+
+      expect(mockListTokens).toHaveBeenCalledWith({ createdBy: undefined });
+      expect(stdout).toContain(record.id);
+      expect(stdout).toContain('unused');
+    });
+
+    // fails-when: the table reads only consumedByInstance, which a token consumed
+    // before that column existed leaves null.
+    it('shows a consumed token with no recorded instance as consumed', async () => {
+      mockListTokens.mockResolvedValue([
+        { ...record, consumedAt: new Date('2026-01-01T00:30:00Z'), consumedBy: 'coord-a' },
+      ]);
+
+      const { stdout } = await runCommand(['peer', 'list-tokens']);
+
+      expect(stdout).toContain('| consumed');
+      expect(stdout).not.toContain('unused');
+    });
+
+    it('says so when there are no tokens', async () => {
+      mockListTokens.mockResolvedValue([]);
+
+      const { stdout } = await runCommand(['peer', 'list-tokens']);
+
+      expect(stdout).toContain('No join tokens found.');
+    });
+  });
+
+  describe('revoke-tokens', () => {
+    // fails-when: the attribution selector is dropped or --json prints the logger line.
+    // breaks-if-wrong: an attribution revoke reaches the manager unchanged.
+    it('revokes by attribution and emits the count as JSON', async () => {
+      mockRevokeTokens.mockResolvedValue(3);
+
+      const { stdout, exitCode } = await runCommand([
+        'peer',
+        'revoke-tokens',
+        '--created-by',
+        'deploy-app',
+        '--json',
+      ]);
+
+      expect(exitCode).toBeNull();
+      expect(mockRevokeTokens).toHaveBeenCalledWith({ createdBy: 'deploy-app' });
+      expect(JSON.parse(stdout)).toEqual({ revoked: 3 });
+      expect(mockSilenceJoinTokenLogger).toHaveBeenCalledTimes(1);
+    });
+
+    it('revokes one token by id', async () => {
+      mockRevokeTokens.mockResolvedValue(1);
+      const id = '0b0b6c2e-4f1a-4d3b-9a43-1c2d3e4f5a6b';
+
+      const { stdout } = await runCommand(['peer', 'revoke-tokens', '--id', id]);
+
+      expect(mockRevokeTokens).toHaveBeenCalledWith({ id });
+      expect(stdout).toContain('Revoked 1 join tokens.');
+    });
+
+    // fails-when: a revoke with no selector reaches the manager and deletes every token.
+    it.each([[[]], [['--id', '0b0b6c2e-4f1a-4d3b-9a43-1c2d3e4f5a6b', '--created-by', 'x']]])(
+      'refuses a selector that is not exactly one of --id and --created-by: %j',
+      async (args) => {
+        const { stderr, exitCode } = await runCommand(['peer', 'revoke-tokens', ...args]);
+
+        expect(exitCode).toBe(1);
+        expect(stderr).toContain('pass exactly one of --id and --created-by');
+        expect(mockRevokeTokens).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses an id that is not a UUID', async () => {
+      const { stderr, exitCode } = await runCommand(['peer', 'revoke-tokens', '--id', 'nope']);
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain('--id must be a join token id (a UUID), got "nope"');
+      expect(mockRevokeTokens).not.toHaveBeenCalled();
     });
   });
 

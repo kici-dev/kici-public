@@ -214,7 +214,9 @@ export default workflow('stripe-invoice-handler', {
 
 ## Self-hosted git forge (Gogs, Forgejo, Gitea)
 
-KiCI has no native provider for Gogs, Forgejo, or Gitea, but these forges send HMAC-SHA256-signed webhooks with a predictable header layout. Model them as a generic webhook source: point the forge's webhook at the orchestrator (or the Platform relay), configure HMAC verification with the shared secret, and map the forge's event header so `genericWebhook()` can match on it.
+To build and test a repository on one of these forges, use a [universal-git source](../providers/universal-git.md). It reads the lock file from the forge, clones the repository with a PAT or an SSH deploy key, and fires `push()` and `pr()` triggers.
+
+Use a plain generic webhook source when a workflow only reacts to the forge's events. These forges send HMAC-SHA256-signed webhooks with a predictable header layout. Point the forge's webhook at the orchestrator (or the Platform relay) and configure HMAC verification with the shared secret. Then map the forge's event header so `genericWebhook()` can match on it.
 
 **Operator setup:**
 
@@ -232,7 +234,18 @@ kici-admin source add generic \
   --rate-limit 120
 ```
 
-Note the returned source ID, then register a webhook in the forge pointing at `https://<platform>/webhook/<orgId>/generic/<sourceId>` (or the orchestrator's direct URL, which takes the source **name** in place of the id). Set content type to `application/json` and paste the same secret.
+Note the returned source ID. The orchestrator reads the signature from `x-signature-256` by default, and the CLI has no flag for another header. Set the forge's header through the admin API, or every delivery fails verification:
+
+```bash
+# Use x-gogs-signature for Gogs. The body replaces the whole verificationConfig,
+# so send the secret again.
+curl -X PATCH https://<orchestrator>/api/v1/admin/generic-sources/<sourceId> \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"verificationConfig":{"secret":"<same-secret>","headerName":"x-gitea-signature"}}'
+```
+
+Then register a webhook in the forge pointing at `https://<platform>/webhook/<orgId>/generic/<sourceId>` (or the orchestrator's direct URL, which takes the source **name** in place of the id). Set content type to `application/json` and paste the same secret.
 
 **Workflow:**
 
@@ -259,21 +272,22 @@ export default workflow('on-forgejo-push', {
 });
 ```
 
-**Caveat — cloning:** generic webhook sources deliver only the payload; they do not carry a clone token, and KiCI's automatic pre-step clone (`packages/agent/src/checkout/git-clone.ts`) is GitHub-only today (HTTPS + `http.extraHeader` Basic auth with a GitHub installation token). Three practical patterns:
+**Caveat — cloning:** a plain generic source delivers only the payload and holds no clone credential. The job checks out the repository that registered the workflow, not the repository that sent the webhook. Three practical patterns:
 
-- **Mirror to GitHub and fan out.** Keep the repo on GitHub, register the workflow via a GitHub default-branch push, and have Gogs/Forgejo webhooks fan out via [cross-source delivery](../../architecture/webhooks/webhook-delivery.md#cross-source-delivery). The clone runs against the GitHub mirror using the GitHub App's token.
-- **Clone yourself using a declared credential.** Set `checkout: false` on the job to skip the framework clone, declare the forge credential on the job as a named `gitCredentials` entry (values are **secret names**, never the credential), and run `git clone` in the first step — the agent authenticates it for you, and the credential never appears in workflow source. See [Git credentials](./git-credentials.md). This works for any forge the agent can reach, no mirror needed. You still need a way to **register** the workflow — either keep a one-file GitHub repo whose only job is to own the registration, or bootstrap the registration manually against the orchestrator DB.
+- **Use a universal-git source.** KiCI clones the forge's repository with the credential of the source, and the workflow lives in that repository. No mirror and no second source are needed.
+- **Clone yourself using a declared credential.** Set `checkout: false` on the job to skip the framework clone, declare the forge credential on the job as a named `gitCredentials` entry (values are **secret names**, never the credential), and run `git clone` in the first step — the agent authenticates it for you, and the credential never appears in workflow source. See [Git credentials](./git-credentials.md). This works for any forge the agent can reach. The workflow itself must still be registered from a repository that KiCI reads; see [the registration model](../events.md#the-registration-model).
 - **Self-contained workflow.** No clone at all. The step reads whatever it needs from `rawPayload` (e.g., `rawPayload.after`, `rawPayload.repository.clone_url`) and drives external systems — notifications, deploys, third-party CI triggers.
 
-Manual-clone example (pattern 2) using an SSH deploy key:
+Manual-clone example using an SSH deploy key that the step reads from the job's [context](../contexts.md):
 
 ```typescript
 job('forgejo-ci', {
   runsOn: 'linux',
+  context: 'forgejo', // holds FORGEJO_DEPLOY_KEY
   checkout: false, // skip framework clone
   steps: [
-    step('clone', async ({ $, ctx, rawPayload }) => {
-      const sshKey = await ctx.secrets.get('FORGEJO_DEPLOY_KEY');
+    step('clone', async ({ $, secrets, rawPayload }) => {
+      const sshKey = await secrets.get('FORGEJO_DEPLOY_KEY');
       await $`mkdir -p ~/.ssh`;
       await $`ssh-keyscan forgejo.example.com >> ~/.ssh/known_hosts`;
       await $({ input: sshKey })`tee ~/.ssh/id_ed25519 > /dev/null`;
@@ -289,7 +303,7 @@ job('forgejo-ci', {
 });
 ```
 
-HTTPS with a forge PAT works the same way — store the token as a secret, `await ctx.secrets.expose('FORGEJO_TOKEN')`, then `git clone https://oauth2:$FORGEJO_TOKEN@forgejo.example.com/org/repo.git`.
+HTTPS with a forge PAT works the same way — store the token as a secret, `await secrets.expose('FORGEJO_TOKEN')`, then `git clone https://oauth2:$FORGEJO_TOKEN@forgejo.example.com/org/repo.git`.
 
 **Prerequisites:**
 
@@ -344,7 +358,7 @@ export default workflow('on-github-repo-push', {
   jobs: [
     job('notify', {
       runsOn: 'linux',
-      checkout: false, // no App token -> skip auto-clone
+      checkout: false, // the job reads only the payload
       steps: [
         step('log', async ({ rawPayload, log }) => {
           const sha = (rawPayload as { after?: string }).after;
@@ -358,10 +372,10 @@ export default workflow('on-github-repo-push', {
 
 **What you lose compared to the GitHub App** (these are the same cloning / metadata caveats that apply to the Gogs/Forgejo pattern, plus GitHub-specific integrations):
 
-- No auto-clone — `packages/agent/src/checkout/git-clone.ts` uses GitHub App installation tokens to fetch the repo; a generic source has none. Either set `checkout: false` and clone yourself with a PAT/Deploy Key secret (same pattern as the Forgejo manual-clone example above), or keep the workflow self-contained.
+- No clone of the sending repository — a plain generic source holds no clone credential. Use a [universal-git source](../providers/universal-git.md) with the `github-repo` preset, clone yourself with a PAT or deploy-key secret (same pattern as the Forgejo manual-clone example above), or keep the workflow self-contained.
 - No lock-file fetch — the orchestrator cannot fetch `.kici/kici.lock.json` at the pushed SHA via the GitHub API. The workflow must be pre-registered via the [registration model](../events.md#the-registration-model); ad-hoc per-commit workflow discovery that a GitHub App push gives you is not available.
 - No changed-files enrichment for `genericWebhook()` — `event.changedFiles` is empty. Use JSONPath `match` on `rawPayload.commits[*].added/modified/removed` if you need path filters. For `push()` path filters on a plain GitHub repo webhook, use a [universal-git source](../providers/universal-git.md) with the `github-repo` preset: it reads the changed files from `commits[]`, and a push listing 2048 commits (GitHub's payload cap) counts as truncated.
 - No check-run integration — KiCI cannot post Check Run results back to GitHub.
-- Workflow authors must use `genericWebhook()`, not `push()` / `pr()` / `webhook()` — the latter three only match events delivered through the native GitHub App provider.
+- Workflow authors use `genericWebhook()` here. `push()` and `pr()` need a source that reads the repository: the GitHub App or a universal-git source.
 
-**When to use it anyway:** trigger-only workflows that don't need the cloned repo — posting Slack messages, kicking off external deploys, forwarding to downstream systems, or exposing GitHub repo events as `genericWebhook` for same-org [cross-source fan-out](../../architecture/webhooks/webhook-delivery.md#cross-source-delivery). For anything that compiles, tests, or checks code, install the GitHub App instead.
+**When to use it anyway:** trigger-only workflows that don't need the cloned repo — posting Slack messages, kicking off external deploys, forwarding to downstream systems, or exposing GitHub repo events as `genericWebhook` for same-org [cross-source fan-out](../../architecture/webhooks/webhook-delivery.md#cross-source-delivery). For anything that compiles, tests, or checks code, install the GitHub App or use a universal-git source instead.

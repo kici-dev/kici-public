@@ -66,10 +66,22 @@ export interface SecretStoreLike {
   getSecrets(orgId: string, scope: string): Promise<Record<string, string>>;
 }
 
+/** The registered backends, keyed by backend name, in registration order. */
+export type BackendStoresLoader = () => Promise<ReadonlyMap<string, SecretStoreLike>>;
+
+interface ResolvedWinners {
+  provenance: ReturnType<typeof resolveSecretsWithProvenance>;
+  decryptFn: (secret: ScopedSecret) => string;
+  failedBackends: Map<string, string>;
+}
+
 export interface SecretResolverDeps {
   bindingStore: BindingStoreLike;
-  /** Map of backend name to store. Replaces single secretStore. */
-  backendStores: Map<string, SecretStoreLike>;
+  /**
+   * Called once per resolution, so a backend added, removed or re-keyed after
+   * the resolver is built takes part in the next resolution.
+   */
+  loadBackendStores: BackendStoresLoader;
   auditLogger: AuditLogger;
   logger: Logger;
 }
@@ -128,13 +140,13 @@ export interface SecretResolverApi {
  */
 export class SecretResolver implements SecretResolverApi {
   private readonly bindingStore: BindingStoreLike;
-  private readonly backendStores: Map<string, SecretStoreLike>;
+  private readonly loadBackendStores: BackendStoresLoader;
   private readonly auditLogger: AuditLogger;
   private readonly logger: Logger;
 
   constructor(deps: SecretResolverDeps) {
     this.bindingStore = deps.bindingStore;
-    this.backendStores = deps.backendStores;
+    this.loadBackendStores = deps.loadBackendStores;
     this.auditLogger = deps.auditLogger;
     this.logger = deps.logger;
   }
@@ -157,35 +169,16 @@ export class SecretResolver implements SecretResolverApi {
     hostCtx?: HostFacts,
     attribution?: SecretResolutionAttribution,
   ): Promise<Record<string, string>> {
-    const contextName = context.name;
-    // 1-2. Bindings of the matched row. A row deleted since the match has none.
-    const bindings = await this.bindingStore.getByContextId(context.id);
-    if (bindings.length === 0) {
-      return {};
-    }
+    const winners = await this.resolveWinners(orgId, context, hostCtx);
+    if (winners === null) return {};
+    const { provenance, decryptFn, failedBackends } = winners;
 
-    // 3. Query ALL backend stores and prefix scopes
-    const { secrets: allPrefixedSecrets, failedBackends } = await this.collectAllSecrets(orgId);
-
-    // 4. Scoped failure check: fail only when a failed backend
-    //    could affect THIS job's bindings and no healthy backend satisfies them.
-    if (failedBackends.size > 0) {
-      this.checkScopedFailure(bindings, allPrefixedSecrets, failedBackends, contextName);
-    }
-
-    // 5. Build a decrypt function that dispatches to the correct backend
-    const decryptFn = this.buildDecryptFn();
-
-    // 6. Engine scope resolver is the single source of truth for precedence:
-    //    winners per key (longest-path-wins after prefix strip, host-specificity-wins
-    //    when a hostCtx is supplied). Decrypt each winner for the returned flat map.
-    const provenance = resolveSecretsWithProvenance(bindings, allPrefixedSecrets, hostCtx);
     const resolved: Record<string, string> = {};
     for (const [key, { secret }] of provenance) {
       resolved[key] = decryptFn(secret);
     }
 
-    // 7. Audit log the resolution (backends derived straight from the winning secrets).
+    // Audit log the resolution (backends derived straight from the winning secrets).
     if (provenance.size > 0) {
       const backends = new Set<string>();
       for (const [, { secret }] of provenance) {
@@ -195,7 +188,7 @@ export class SecretResolver implements SecretResolverApi {
 
       await this.auditLogger.log({
         action: 'resolve',
-        contextName: contextName,
+        contextName: context.name,
         routingKey: null,
         secretKeys: Object.keys(resolved),
         outcome: 'allowed',
@@ -251,9 +244,10 @@ export class SecretResolver implements SecretResolverApi {
     opts?: { store?: string; runId?: string; jobId?: string },
   ): Promise<string | null> {
     const preferredStore = opts?.store;
+    const backendStores = await this.loadBackendStores();
 
     if (preferredStore !== undefined) {
-      const store = this.backendStores.get(preferredStore);
+      const store = backendStores.get(preferredStore);
       if (!store) {
         throw new Error(
           `Secret backend '${preferredStore}' is not registered (resolveNamedInternal orgId=${orgId} scope=${scope} key=${key})`,
@@ -280,7 +274,7 @@ export class SecretResolver implements SecretResolverApi {
     }
 
     // No preferred backend — scan backends in registration order.
-    for (const [backendName, store] of this.backendStores) {
+    for (const [backendName, store] of backendStores) {
       let secrets: Record<string, string>;
       try {
         secrets = await store.getSecrets(orgId, scope);
@@ -332,20 +326,9 @@ export class SecretResolver implements SecretResolverApi {
     context: MatchedContextRef,
     hostCtx?: HostFacts,
   ): Promise<Record<string, ResolvedSecretMeta>> {
-    const contextName = context.name;
-    const bindings = await this.bindingStore.getByContextId(context.id);
-    if (bindings.length === 0) return {};
-
-    const { secrets: allPrefixedSecrets, failedBackends } = await this.collectAllSecrets(orgId);
-
-    if (failedBackends.size > 0) {
-      this.checkScopedFailure(bindings, allPrefixedSecrets, failedBackends, contextName);
-    }
-
-    const decryptFn = this.buildDecryptFn();
-
-    // Engine provenance map is the single source of truth: winner per key.
-    const provenance = resolveSecretsWithProvenance(bindings, allPrefixedSecrets, hostCtx);
+    const winners = await this.resolveWinners(orgId, context, hostCtx);
+    if (winners === null) return {};
+    const { provenance, decryptFn } = winners;
 
     const meta: Record<string, ResolvedSecretMeta> = {};
     for (const [key, { secret }] of provenance) {
@@ -361,17 +344,48 @@ export class SecretResolver implements SecretResolverApi {
   }
 
   /**
+   * The winning secret per key for the bindings of the matched row, read from
+   * every backend registered at call time. Null when the row has no bindings (a
+   * row deleted since the match has none). The engine scope resolver decides
+   * precedence: longest-path-wins after the prefix strip, and
+   * host-specificity-wins when `hostCtx` is supplied.
+   */
+  private async resolveWinners(
+    orgId: string,
+    context: MatchedContextRef,
+    hostCtx: HostFacts | undefined,
+  ): Promise<ResolvedWinners | null> {
+    const bindings = await this.bindingStore.getByContextId(context.id);
+    if (bindings.length === 0) return null;
+
+    const backendStores = await this.loadBackendStores();
+    const { secrets, failedBackends } = await this.collectAllSecrets(orgId, backendStores);
+    // Fail only when a failed backend could affect THIS job's bindings and no
+    // healthy backend satisfies them.
+    if (failedBackends.size > 0) {
+      this.checkScopedFailure(bindings, secrets, failedBackends, context.name);
+    }
+
+    return {
+      provenance: resolveSecretsWithProvenance(bindings, secrets, hostCtx),
+      decryptFn: buildDecryptFn(backendStores),
+      failedBackends,
+    };
+  }
+
+  /**
    * Collect all secrets from all backend stores, prefixing scopes.
    * Unreachable backends are tracked but not fatal here.
    * Callers apply scoped failure policy based on job bindings.
    */
   private async collectAllSecrets(
     orgId: string,
+    backendStores: ReadonlyMap<string, SecretStoreLike>,
   ): Promise<{ secrets: ScopedSecret[]; failedBackends: Map<string, string> }> {
     const secrets: ScopedSecret[] = [];
     const failedBackends = new Map<string, string>();
 
-    for (const [backendName, store] of this.backendStores) {
+    for (const [backendName, store] of backendStores) {
       try {
         const backendSecrets = await store.getAllSecrets(orgId);
         for (const secret of backendSecrets) {
@@ -394,22 +408,6 @@ export class SecretResolver implements SecretResolverApi {
     }
 
     return { secrets, failedBackends };
-  }
-
-  /**
-   * Build a decrypt function that dispatches to the correct backend store.
-   */
-  private buildDecryptFn(): (secret: ScopedSecret) => string {
-    return (secret: ScopedSecret): string => {
-      const colonIdx = secret.scope.indexOf(':');
-      const backendName = colonIdx >= 0 ? secret.scope.slice(0, colonIdx) : 'pg';
-      const store = this.backendStores.get(backendName);
-      if (!store) {
-        throw new Error(`No store found for backend '${backendName}'`);
-      }
-      const unprefixedScope = colonIdx >= 0 ? secret.scope.slice(colonIdx + 1) : secret.scope;
-      return store.decrypt({ ...secret, scope: unprefixedScope });
-    };
   }
 
   /**
@@ -450,4 +448,20 @@ export class SecretResolver implements SecretResolverApi {
       }
     }
   }
+}
+
+/** Build a decrypt function that dispatches to the backend store named in the scope prefix. */
+function buildDecryptFn(
+  backendStores: ReadonlyMap<string, SecretStoreLike>,
+): (secret: ScopedSecret) => string {
+  return (secret: ScopedSecret): string => {
+    const colonIdx = secret.scope.indexOf(':');
+    const backendName = colonIdx >= 0 ? secret.scope.slice(0, colonIdx) : 'pg';
+    const store = backendStores.get(backendName);
+    if (!store) {
+      throw new Error(`No store found for backend '${backendName}'`);
+    }
+    const unprefixedScope = colonIdx >= 0 ? secret.scope.slice(colonIdx + 1) : secret.scope;
+    return store.decrypt({ ...secret, scope: unprefixedScope });
+  };
 }

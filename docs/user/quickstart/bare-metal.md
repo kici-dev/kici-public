@@ -69,7 +69,15 @@ docker compose -f ~/.config/kici/docker-compose.postgres.yaml exec postgres \
   psql -U kici -d kici -c 'SELECT 1;'
 ```
 
-The compose publishes PostgreSQL on `127.0.0.1:5432` (loopback only, not reachable off-box) and a SeaweedFS object store on `:8333` (all interfaces), so the orchestrator (a native process on the same host) connects to both exactly as it would native installs. SeaweedFS is published beyond loopback on purpose: a `container`-scaler agent runs in its own network namespace and reaches the host via `host.docker.internal` (the bridge gateway), so it can only fetch the `kici run remote` overlay if the store is reachable on that interface — a loopback-only publish would refuse the agent's download. The trade-off: the object store carries a static public identity (`seaweedfs-s3.json`), so publishing it on all interfaces makes it reachable from your LAN. If you don't run a container scaler (only the bare-metal scaler in step 7), you can keep it loopback-only by changing the ports line in `docker-compose.postgres.yaml` to `127.0.0.1:8333:8333`. SeaweedFS is what makes `kici run remote` work in step 8. To stop or remove these later: `docker compose -f ~/.config/kici/docker-compose.postgres.yaml down` (add `-v` to also wipe the data volumes).
+The compose publishes PostgreSQL on `127.0.0.1:5432` (loopback only, not reachable off-box) and a SeaweedFS object store on `:8333` (all interfaces). The orchestrator, a native process on the same host, connects to both exactly as it would to native installs. SeaweedFS is published beyond loopback on purpose: agents fetch the `kici run remote` overlay from the host's LAN address, which you set in step 5. A loopback-only publish would refuse that download. The trade-off: the object store carries a static public identity (`seaweedfs-s3.json`), so publishing it on all interfaces makes it reachable from your LAN. SeaweedFS is what makes `kici run remote` work in step 8.
+
+If you run only the bare-metal scaler, you can keep SeaweedFS loopback-only. Make all of these changes together:
+
+- In `docker-compose.postgres.yaml`, change the SeaweedFS ports line to `127.0.0.1:8333:8333`.
+- In step 5, set `KICI_STORAGE_EXTERNAL_ENDPOINT=http://localhost:8333`.
+- In step 7, add `orchestratorUrl: ws://localhost:4000/ws` to the scaler entry. It tells the orchestrator that the agents run on this host. Without it, the orchestrator refuses to start with a loopback storage endpoint.
+
+To stop or remove these later: `docker compose -f ~/.config/kici/docker-compose.postgres.yaml down` (add `-v` to also wipe the data volumes).
 
 :::note[macOS]
 On **Docker Desktop** these containers and their loopback ports work out of the box. On **podman machine**, the runtime runs in a VM — `podman machine init && podman machine start` first, then `docker compose`/`podman compose` against it as shown. The `127.0.0.1:5432` (Postgres, loopback) and `:8333` (SeaweedFS, all interfaces) published ports are forwarded to the macOS host, so the native orchestrator and `kici` CLI reach them at `localhost` exactly as on Linux.
@@ -113,7 +121,7 @@ curl -o ~/.config/kici/seaweedfs-s3.json \
 docker compose -f ~/.config/kici/docker-compose.postgres.yaml up -d --wait seaweedfs
 ```
 
-SeaweedFS is now published on `:8333` (all interfaces, so a container-scaler agent can reach it via `host.docker.internal`) — the same store the env file in step 5 already points at. To keep it loopback-only when you run no container scaler, change the ports line in `docker-compose.postgres.yaml` to `127.0.0.1:8333:8333`.
+SeaweedFS is now published on `:8333` (all interfaces, so an agent can reach it at the host's LAN address). To keep it loopback-only, make the changes that Option A lists.
 
 ### 4. Install the `kici-admin` CLI
 
@@ -126,23 +134,30 @@ This pulls in `@kici-dev/orchestrator` transitively and exposes the `kici-admin`
 
 ### 5. Prepare the orchestrator env file
 
-Download the bare-metal env template and fill in the three placeholder values:
+Download the bare-metal env template, fill in the placeholder values and set the storage address that agents use:
 
 ```bash
 mkdir -p ~/.config/kici
 curl -o ~/.config/kici/kici-orchestrator.env \
   https://raw.githubusercontent.com/kici-dev/kici-public/main/examples/quickstart/bare-metal/.env.example
 
-# Edit the file — the three values you need to fill in are:
-#   KICI_PLATFORM_TOKEN          ← from step 2 (kici_ok_…)
-#   KICI_SECRET_KEY              ← openssl rand -hex 32 (64 hex chars)
-#   KICI_BOOTSTRAP_ADMIN_TOKEN   ← openssl rand -hex 32
+# Edit the file — the values you need to set are:
+#   KICI_PLATFORM_TOKEN              ← from step 2 (kici_ok_…)
+#   KICI_SECRET_KEY                  ← openssl rand -hex 32 (64 hex chars)
+#   KICI_BOOTSTRAP_ADMIN_TOKEN       ← openssl rand -hex 32
+#   KICI_STORAGE_EXTERNAL_ENDPOINT   ← http://<host-ip>:8333 (this host's LAN address)
 # KICI_DATABASE_URL is already filled in with the loopback stub password
 # from step 3 — leave it unless you chose a custom password.
 ${EDITOR:-vi} ~/.config/kici/kici-orchestrator.env
 ```
 
-The template already carries the `KICI_STORAGE_*` block wired to the SeaweedFS container from step 3 (bucket `kici-cache`) — nothing to fill in there for the container scaler. It sets three endpoints for three vantage points: `KICI_STORAGE_ENDPOINT=http://localhost:8333` (the native orchestrator → loopback), `KICI_STORAGE_UPLOAD_ENDPOINT=http://localhost:8333` (your local `kici` CLI uploading the overlay → loopback), and `KICI_STORAGE_EXTERNAL_ENDPOINT=http://host.docker.internal:8333` (the address baked into the presigned URL handed to a spawned **container** agent, which reaches the host through the bridge gateway). That's what lets `kici run remote` work in step 8. One caveat for the **bare-metal** scaler: a host-process agent reaches the host loopback directly, but `host.docker.internal` does **not** resolve for it — if you run the bare-metal scaler, set `KICI_STORAGE_EXTERNAL_ENDPOINT` to the host's LAN address (e.g. `http://<host-ip>:8333`) instead.
+The template already carries the `KICI_STORAGE_*` block wired to the SeaweedFS container from step 3 (bucket `kici-cache`). That's what lets `kici run remote` work in step 8. It sets one endpoint for each vantage point:
+
+- `KICI_STORAGE_ENDPOINT=http://localhost:8333` is for the native orchestrator.
+- `KICI_STORAGE_UPLOAD_ENDPOINT=http://localhost:8333` is for your local `kici` CLI, which uploads the overlay.
+- `KICI_STORAGE_EXTERNAL_ENDPOINT` is the address in the presigned URL that every spawned agent gets.
+
+The template sets the external endpoint to `http://host.docker.internal:8333`, which works for container agents only. That name does not resolve for an agent of the bare-metal scaler, which is a process on the host. Replace it with the host's LAN address, which works for both scaler types.
 
 ### 6. Install the orchestrator as a managed service
 
@@ -158,12 +173,10 @@ Alternatively, run `kici-admin orchestrator install` with no `--env-file` on an
 interactive terminal to fill these values via the setup wizard; a non-interactive run
 writes a stub enumerating the same keys for you to edit.
 
-Within ~5 seconds you should see:
+Each log line is a JSON object, and its `message` field holds the text. Within ~5 seconds, look for these messages:
 
-```
-[orchestrator] connected to platform api.kici.dev (registration <id>)
-[orchestrator] listening on :4000
-```
+- `Orchestrator started on port 4000`
+- `Authenticated with Platform`
 
 `Ctrl-C` to stop tailing; the service keeps running. Check it any time with `kici-admin orchestrator status`.
 
@@ -220,11 +233,7 @@ Tail the orchestrator log to confirm the scaler loaded:
 kici-admin orchestrator logs
 ```
 
-Within a couple of seconds you should see:
-
-```
-[orchestrator] scaler bare-metal-linux loaded (type=bare-metal, maxAgents=4, labels=linux,bare-metal)
-```
+Within a couple of seconds, look for the message `Scaler initialized`, with `bare-metal-linux` in its `backends` field.
 
 The first agent process will spawn when you run your first workflow (step 8).
 
@@ -325,7 +334,7 @@ kici run remote push-main
 
 You should see a green `push-main … success` run in your terminal — the bare-metal scaler spawned a one-shot agent process on this host, which fetched your working tree from SeaweedFS and ran the step. **That's Part 1 done — a workflow run end-to-end on your own box, with no GitHub App in sight.** Keep this `hello-kici/.kici/` folder around: Part 2 reuses it.
 
-`kici run remote` uses two planes. The **control plane** (run initiation, status, logs, cancellation) flows from your machine through the Platform, which relays it over a WebSocket connection to your orchestrator. The **data plane** — your working-tree overlay — uploads **directly** from your machine to SeaweedFS via a presigned URL and never passes through the Platform. That direct upload is what the `KICI_STORAGE_*` block from step 5 enables: the host CLI uploads to `localhost:8333` (the upload endpoint), and the orchestrator hands the spawned agent a routable fetch URL — `host.docker.internal:8333` (the external endpoint) for a container agent, or the host loopback for a bare-metal-scaler host process.
+`kici run remote` uses two planes. The **control plane** (run initiation, status, logs, cancellation) flows from your machine through the Platform, which relays it over a WebSocket connection to your orchestrator. The **data plane** — your working-tree overlay — uploads **directly** from your machine to SeaweedFS via a presigned URL and never passes through the Platform. That direct upload is what the `KICI_STORAGE_*` block from step 5 enables. The host CLI uploads to `localhost:8333` (the upload endpoint), and the orchestrator hands the spawned agent a fetch URL on the external endpoint, which is this host's LAN address.
 
 With a single connected orchestrator the Platform selects it automatically. If your org later connects more than one, list them with `kici orchestrators list` and pin a default with `kici orchestrators use <name>` (or pass `--orchestrator <name>` per run).
 
@@ -454,19 +463,31 @@ docker compose -f ~/.config/kici/docker-compose.postgres.yaml up -d --force-recr
 grep -E '^KICI_STORAGE_|^AWS_ACCESS_KEY_ID' ~/.config/kici/kici-orchestrator.env
 ```
 
-You should see `KICI_STORAGE_TYPE=s3`, `KICI_STORAGE_ENDPOINT=http://localhost:8333`, `KICI_STORAGE_UPLOAD_ENDPOINT=http://localhost:8333`, `KICI_STORAGE_EXTERNAL_ENDPOINT=http://host.docker.internal:8333`, `KICI_STORAGE_BUCKET=kici-cache`, and the `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` pair. If they're missing, restore them from the [bare-metal env template](https://raw.githubusercontent.com/kici-dev/kici-public/main/examples/quickstart/bare-metal/.env.example) and run `kici-admin orchestrator restart`. Newer orchestrators report this as a clear "no object storage configured" message; older builds surfaced the opaque `Failed to parse URL from` — both mean the same thing.
+You should see `KICI_STORAGE_TYPE=s3`, `KICI_STORAGE_ENDPOINT=http://localhost:8333`, `KICI_STORAGE_UPLOAD_ENDPOINT=http://localhost:8333`, `KICI_STORAGE_EXTERNAL_ENDPOINT` with the address you set in step 5, `KICI_STORAGE_BUCKET=kici-cache`, and `AWS_ACCESS_KEY_ID`. If they're missing, restore them and `AWS_SECRET_ACCESS_KEY` from the [bare-metal env template](https://raw.githubusercontent.com/kici-dev/kici-public/main/examples/quickstart/bare-metal/.env.example). Set the external endpoint again as in step 5, then run `kici-admin orchestrator restart`. Newer orchestrators report this as a clear "no object storage configured" message; older builds surfaced the opaque `Failed to parse URL from` — both mean the same thing.
 
-**`kici run remote` uploads, but the job fails with `Overlay download failed … ECONNREFUSED …:8333`.** The CLI upload succeeded (it runs on the host, which reaches `localhost:8333`), but the spawned **agent** can't fetch the overlay back. The tell-tale: the failure is on the agent/job — not the CLI upload — and the URL host is `localhost` or `127.0.0.1`. A `container`-scaler agent runs in its own network namespace, so a presigned URL pointing at `localhost:8333` resolves to the container's own empty loopback (`ECONNREFUSED`). Fix: set `KICI_STORAGE_EXTERNAL_ENDPOINT` to an address reachable from inside the agent container — the `extraHosts` line in the container scaler config (`scalers.dual.yaml`) maps `host.docker.internal` to the host gateway, so `http://host.docker.internal:8333` works — **and** confirm SeaweedFS is published beyond loopback (`docker-compose.postgres.yaml` publishes `8333:8333`, not `127.0.0.1:8333`). The bare-metal env template already sets `KICI_STORAGE_EXTERNAL_ENDPOINT=http://host.docker.internal:8333`; if you cleared it, restore it and run `kici-admin orchestrator restart`. The **bare-metal scaler** path is unaffected — a host-process agent reaches the host loopback directly; this only bites the **container** scaler.
+**`kici run remote` uploads, but the job fails with `Overlay download failed from http://…:8333/…`.** The CLI upload succeeded (it runs on the host, which reaches `localhost:8333`), but the spawned **agent** can't fetch the overlay back. The host in that URL is your `KICI_STORAGE_EXTERNAL_ENDPOINT`, and it shows the cause:
+
+- **`host.docker.internal`**: the env file still has the template value. The name does not resolve for a bare-metal-scaler agent, which is a process on the host.
+- **`localhost` or `127.0.0.1`**: a container-scaler agent runs in its own network namespace, so the address is the container's own empty loopback (`ECONNREFUSED`).
+- **The host's LAN address**: SeaweedFS is published on loopback only. Make sure that `docker-compose.postgres.yaml` publishes `8333:8333`, not `127.0.0.1:8333:8333`.
+
+For the first two, set `KICI_STORAGE_EXTERNAL_ENDPOINT` to the host's LAN address as in step 5. Then run `kici-admin orchestrator restart`.
+
+**The orchestrator does not start and logs `Storage misconfiguration: the agent-facing storage endpoint resolves to a loopback address`.** `KICI_STORAGE_EXTERNAL_ENDPOINT` is a loopback address, and a scaler entry has no loopback `orchestratorUrl`. Set the endpoint to the host's LAN address, or make the loopback-only changes that step 3 lists.
 
 <!-- kici-lint-allow-github-runner: troubleshooting note deliberately contrasts KiCI labels with GitHub's ubuntu-latest -->
 
 **`kici run remote` runs but reports `No jobs dispatched`.** The job's `runsOn` label matches no agent your scaler can provide, so the orchestrator rejects the dispatch. A `runsOn` value must match either a **custom label your scaler declares** — the scalers in step 7 offer `linux` plus `container` / `bare-metal` — or an **auto-label every agent carries automatically**, such as `kici:os:linux` (the agent's operating system), which is what `kici init`'s starter workflows use. A value like `ubuntu-latest` matches neither and never dispatches. Set the job's `runsOn` to one of your scaler's labels (for example `'bare-metal'`) or an auto-label (for example `'kici:os:linux'`), then `kici compile` and re-run.
 
-**Push happens but no agent spawns.** Tail `kici-admin orchestrator logs` immediately after the push and look near the top for one of three failure modes:
+**The orchestrator does not start, and the log shows `Fatal startup error`.** The `error` field of that log line names the cause:
 
-- `scaler config parse error`: the YAML in `~/.config/kici/scalers.yaml` didn't validate. Re-read the file (`cat ~/.config/kici/scalers.yaml`) — most often `binaryPath:` is empty because `AGENT_BIN` was empty when the shell wrote the heredoc. Run `kici-admin orchestrator status` and look for the **Agent binary** line. If it is missing or shows `(not installed)`, re-install with `npm install -g kici-admin@latest` under the service's Node.js runtime and regenerate the file.
-- `KICI_SCALER_CONFIG_PATH not set` (or the orchestrator boots without loading any scaler): the env-file line you appended in step 7 didn't take effect. The value MUST be an absolute path — systemd env files do NOT expand `~` or `$HOME`. Re-check with `grep '^KICI_SCALER_CONFIG_PATH=' ~/.config/kici/kici-orchestrator.env`; it should look like `KICI_SCALER_CONFIG_PATH=/home/<you>/.config/kici/scalers.yaml`. If it has `~` or `$HOME`, rewrite the line and `kici-admin orchestrator restart`.
-- `scaler spawn failed: ENOENT`: the orchestrator loaded the config but the `binaryPath:` doesn't exist (someone moved or uninstalled `kici-agent` between heredoc and now). Re-resolve and rewrite the file.
+- A YAML error, or an error that names a scaler field: `~/.config/kici/scalers.yaml` didn't validate. Re-read the file (`cat ~/.config/kici/scalers.yaml`) — most often `binaryPath:` is empty because `AGENT_BIN` was empty when the shell wrote the heredoc. Run `kici-admin orchestrator status` and look for the **Agent binary** line. If it is missing or shows `(not installed)`, re-install with `npm install -g kici-admin@latest` under the service's Node.js runtime and regenerate the file.
+- `ENOENT` on the scaler config path: `KICI_SCALER_CONFIG_PATH` names a file that does not exist. The value MUST be an absolute path — systemd env files do NOT expand `~` or `$HOME`. Re-check with `grep '^KICI_SCALER_CONFIG_PATH=' ~/.config/kici/kici-orchestrator.env`; it should look like `KICI_SCALER_CONFIG_PATH=/home/<you>/.config/kici/scalers.yaml`. If it has `~` or `$HOME`, rewrite the line and `kici-admin orchestrator restart`.
+
+**Push happens but no agent spawns.** Run `kici-admin orchestrator logs` and look for one of these failure modes:
+
+- No `Scaler initialized` message since the last start: the env-file line you appended in step 7 didn't take effect, so the orchestrator runs without a scaler. Check that the `grep` above prints the line, then run `kici-admin orchestrator restart`.
+- `Failed to spawn agent …` or `Scaler spawn failed` with `ENOENT`: someone moved or uninstalled `kici-agent` after the orchestrator started. Re-resolve `binaryPath:` and rewrite the file.
 
 **The orchestrator does not start, and the log shows `Required tools validation failed: '…/kici-agent' not executable`.** The bare-metal `binaryPath` names no executable file. The usual cause is a path through a Node.js version-manager alias, such as `~/.local/share/mise/installs/node/24/bin/kici-agent`: after you install a new Node.js version, the alias points at a runtime that has no `kici-agent`. The same failure names a `binaryPath` that `is a version-manager shim`: a shim runs the version manager, not the agent. When the orchestrator's own runtime has a `kici-agent`, the log adds a `Hint:` line with its path. `kici-admin orchestrator status` prints the same path as **Agent binary**. Set `binaryPath` to that path in `~/.config/kici/scalers.yaml`, then run `kici-admin orchestrator restart`.
 

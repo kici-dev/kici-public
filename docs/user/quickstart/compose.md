@@ -66,13 +66,11 @@ docker compose up -d
 docker compose logs -f orchestrator
 ```
 
-You should see something like this within ~5 seconds:
+Each log line is a JSON object, and its `message` field holds the text. Within ~5 seconds, look for these messages:
 
-```
-[orchestrator] connected to platform api.kici.dev (registration <id>)
-[orchestrator] listening on :4000
-[orchestrator] scaler container-default loaded (type=container, maxAgents=4, labels=linux,container)
-```
+- `Scaler initialized`, with `container-default` in its `backends` field
+- `Orchestrator started on port 4000`
+- `Authenticated with Platform`
 
 `Ctrl-C` to stop tailing logs; the stack keeps running in the background.
 
@@ -301,10 +299,14 @@ docker compose up -d --force-recreate seaweedfs
 
 **`kici run remote` runs but reports `No jobs dispatched`.** The job's `runsOn` label matches no agent your scaler can provide, so the orchestrator rejects the dispatch. A `runsOn` value must match either a **custom label your scaler declares** — the container scaler in `scalers.yaml` offers `linux` plus `container` — or an **auto-label every agent carries automatically**, such as `kici:os:linux` (the agent's operating system), which is what `kici init`'s starter workflows use. A value like `ubuntu-latest` matches neither and never dispatches. Set the job's `runsOn` to one of your scaler's labels (for example `'container'`) or an auto-label (for example `'kici:os:linux'`), then `kici compile` and re-run.
 
-**Push happens but no agent container spawns.** Tail `docker compose logs -f orchestrator` immediately after the push and look near the top for one of three failure modes:
+**The orchestrator does not start, and the log shows `Fatal startup error`.** The `error` field of that log line names the cause:
 
-- `scaler spawn failed: Cannot connect to the Docker daemon` (or `permission denied`): the orchestrator can't reach `/var/run/docker.sock`. On **rootless Podman** the socket lives at `$XDG_RUNTIME_DIR/podman/podman.sock` instead — edit `docker-compose.yaml` to swap the bind-mount (e.g. `- /run/user/1000/podman/podman.sock:/var/run/docker.sock`) and `docker compose up -d` again. Enable the podman user socket first with `systemctl --user enable --now podman.socket` if it isn't already running.
-- `scaler config parse error`: `scalers.yaml` didn't validate. Re-download from the [kici-public repo](https://github.com/kici-dev/kici-public/blob/main/examples/quickstart/compose/scalers.yaml) (`curl -O https://raw.githubusercontent.com/kici-dev/kici-public/main/examples/quickstart/compose/scalers.yaml`) and `docker compose restart orchestrator`.
+- A `connect ENOENT` or `connect EACCES` error on `/var/run/docker.sock`: the orchestrator can't reach the container runtime. On **rootless Podman** the socket lives at `$XDG_RUNTIME_DIR/podman/podman.sock` instead — edit `docker-compose.yaml` to swap the bind-mount (e.g. `- /run/user/1000/podman/podman.sock:/var/run/docker.sock`) and `docker compose up -d` again. Enable the podman user socket first with `systemctl --user enable --now podman.socket` if it isn't already running.
+- A YAML error, or an error that names a scaler field: `scalers.yaml` didn't validate. Re-download from the [kici-public repo](https://github.com/kici-dev/kici-public/blob/main/examples/quickstart/compose/scalers.yaml) (`curl -O https://raw.githubusercontent.com/kici-dev/kici-public/main/examples/quickstart/compose/scalers.yaml`) and `docker compose restart orchestrator`.
+
+**Push happens but no agent container spawns.** Tail `docker compose logs -f orchestrator` immediately after the push and look for one of these failure modes:
+
+- `Failed to spawn agent …`: the container runtime refused to start the agent container. The rest of the message gives the runtime's reason, such as an image it can't pull.
 - The spawned agent comes up but immediately disconnects with `connection refused`: spawned containers can't reach `host.docker.internal:4000`. On Docker Desktop (Mac/Windows) and Podman 4+ this should work out of the box; on plain Linux Docker engine the `extraHosts: ['host.docker.internal:host-gateway']` line in `scalers.yaml` adds the alias. If that's still failing, your firewall is dropping bridge-to-host traffic — `sudo iptables -L DOCKER-USER` and add a permissive rule, or temporarily set `network_mode: host` on the orchestrator service.
 
 **Push happens but no run appears in the dashboard.** Either GitHub didn't deliver the webhook (check the App's "Recent deliveries" tab in GitHub's settings — look for 4xx responses), or the orchestrator received it but no workflow matched. Run `kici preview push` against your workflow file to confirm a `push` to your branch would trigger something.

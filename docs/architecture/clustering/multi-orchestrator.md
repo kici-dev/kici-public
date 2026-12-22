@@ -455,6 +455,8 @@ Same protocol, but the new orchestrator posts the `join.request` to an existing 
 5. The claim marks the token consumed. The bootstrap join can repeat with the same token until it expires; a token consumed by a peer in token mode is refused to every other instance
 6. New orchestrator checks the server proof, opens the bundle, and writes `./kici-orchestrator.env`, the env file `kici-admin orchestrator install --env-file` consumes
 
+`kici-admin peer list-tokens` lists the join tokens without their secrets. `kici-admin peer revoke-tokens` deletes a token by id or by its `--created-by` attribution. A deleted token joins no peer. The credentials that a join already issued from it stay valid.
+
 ### Peer credential issuance
 
 After successful join token validation, the coordinator issues a persistent session credential to the new peer. The credential is stored in the `peer_credentials` database table and saved to the peer's local credential file (`~/.kici/peer-credential`). Subsequent connections prove the credential (a `mutual-v2` proof over the handshake transcript) instead of the join token. Credentials can be revoked via `kici-admin peer revoke`.

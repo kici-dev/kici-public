@@ -160,12 +160,13 @@ A security hold expires on a deadline set when it is created. A `fork_pr` hold c
 
 ## Check runs
 
-| Event                  | Check name               | Status  | Title                     |
-| ---------------------- | ------------------------ | ------- | ------------------------- |
-| Security hold created  | `KiCI Security`          | pending | Held for approval         |
-| Security hold approved | `KiCI Security`          | success | Approved                  |
-| Security hold rejected | `KiCI Security`          | failure | Rejected                  |
-| Workflow modifications | `KiCI: Workflow changes` | neutral | Workflow changes detected |
+| Event                  | Check name               | Status    | Title                     |
+| ---------------------- | ------------------------ | --------- | ------------------------- |
+| Security hold created  | `KiCI Security`          | pending   | Held for approval         |
+| Security hold approved | `KiCI Security`          | success   | Approved                  |
+| Security hold rejected | `KiCI Security`          | cancelled | Rejected                  |
+| Security hold expired  | `KiCI Security`          | timed_out | Approval window elapsed   |
+| Workflow modifications | `KiCI: Workflow changes` | neutral   | Workflow changes detected |
 
 Security holds use the fixed check name `KiCI Security` so the run is updated in place as the hold progresses. The informational check uses its own name, so it cannot overwrite it. That matters concretely. The security check is a single run per commit: a hold posts it as pending, and an approve or reject later completes it. An informational write onto it would resolve a still-held run's check, and release whatever branch protection waits on it.
 

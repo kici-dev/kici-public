@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { HostInventoryEntry, type InventorySelector } from '@kici-dev/engine';
+import {
+  HostInventoryEntry,
+  InventoryLifecycleClass,
+  type InventorySelector,
+} from '@kici-dev/engine';
 import { createInventoryGetHandler, createInventoryQueryHandler } from './inventory-api.js';
 
 const sampleEntry = (over: Partial<HostInventoryEntry> = {}): HostInventoryEntry => ({
@@ -9,7 +13,7 @@ const sampleEntry = (over: Partial<HostInventoryEntry> = {}): HostInventoryEntry
   hostname: 'box-1',
   platform: 'linux',
   arch: 'x64',
-  lifecycleClass: 'static',
+  lifecycleClass: InventoryLifecycleClass.enum.static,
   status: 'ready',
   lastSeen: '2026-06-21T00:00:00.000Z',
   ...over,

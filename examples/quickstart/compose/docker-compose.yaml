@@ -79,7 +79,7 @@ services:
     restart: unless-stopped
 
   orchestrator:
-    image: quay.io/kici-dev/kici-orchestrator:0.30.0@sha256:b7d265efc218c670dc12d31a4e6bbc69f0037e8c8cbecdbbd4ebe7fe375a5202
+    image: quay.io/kici-dev/kici-orchestrator:0.31.0@sha256:9ea504fa511b2d6d064ee5ab175a5e3915710d15a9dbc4d02ad52df3396c4192
     # The orchestrator image runs as the unprivileged `node` user, but the
     # container scaler needs read/write access to the bind-mounted container
     # runtime socket below. On a standard Docker host that socket is

@@ -2,6 +2,28 @@
 
 Release notes for the public KiCI packages.
 
+## v0.31.0 — 2026-12-20
+
+### Features
+
+- kici-admin peer list-tokens lists the join tokens of a cluster, and kici-admin peer revoke-tokens deletes them by id or by --created-by attribution.
+- The new kici_orch_generic_source_changes_applied_total metric counts the generic-source changes each orchestrator peer applies, with an action label of upsert or remove. A peer that never counts a change made on another peer does not follow the source table.
+
+### Fixes
+
+- The Platform keeps the routing keys of an orchestrator when the orchestrator adds a source while it is connected. Before, the Platform stored only the keys of the new source. The dashboard then showed the orchestrator with too few routing keys, and a second Platform instance could not find the orchestrator for the other keys.
+- The orchestrator list in the dashboard, and the `list_orchestrators` MCP tool, show the routing keys and scaler backends of every connected orchestrator of a cluster. Before, a cluster showed only the keys of the orchestrator that connected last, so a run on a source that another member serves did not link to its cluster.
+- A run whose build times out now always ends as failed. When the timeout fired while the orchestrator registered the run, the run stayed in progress and never ended.
+- `kici fixture <event>` and `kici docs llm` print only their result to stdout, so a redirect such as `kici fixture push > push.json` writes a valid JSON fixture. Before, the output began with the version banner, and the fixture was wrapped in a JSON log line when stdout was not a terminal.
+- A secret backend that you add or remove now applies to job secret resolution on each orchestrator, with no restart. Before this fix, jobs used only the backends registered when the orchestrator started, and a removed backend stayed in use until a restart.
+- A secret backend that the orchestrator cannot use now fails only the jobs that bind it. This applies to a config that does not decrypt under the configured master keys, and to a config that is not valid for its backend type. Before this fix, such a backend stopped the orchestrator at startup. The admin API now refuses an invalid backend config with HTTP 400.
+- `kici-admin backend purge-stale` now deletes only the secret backends whose config neither the current nor the old master key decrypts. Before this fix, it deleted every backend except the default `pg` backend, including each working Vault or OpenBao backend. The command reads the master keys as the orchestrator reads them: from the shell, or from the env file that the new `--env-file` option names. It refuses when no key is set. The new `--dry-run` option lists the stale backends and deletes nothing. The output names each stale backend, and `--json` adds the stale and kept backend names.
+- The orchestrator scheduled-job trigger now always runs a fresh tick. When a tick was already in progress, `POST /api/v1/admin/scheduled-jobs/:name/trigger` returned that tick's result, and that tick could have read its data before the request. Now the trigger waits for the tick in progress and then runs a new tick, which sees every write made before the request.
+- `kici notifications channels list`, `kici notifications subscriptions list` and `kici notifications roster list` now fail when the Platform response does not contain its list. Before, such a response showed as an empty list.
+- When an orchestrator without registered sources disconnects for good, the Platform now fails only the runs of that orchestrator. Before, it marked every running run of the organization as failed, also the runs of other connected orchestrators, and sent failure notifications for them. A restart of a Platform instance also no longer fails a `kici run remote` run whose orchestrator is connected to another instance. The Platform now also fails the runs of an orchestrator that it disconnected after missed heartbeats. Before, those runs stayed `running`.
+- The organization settings page no longer opens an empty panel for an old `/settings/audit` link. The link now opens the General tab. The audit log has its own page.
+- The `kici-agent` container image ships a Perl that fixes CVE-2026-151128 and CVE-2026-151129. Both affect the Perl that git depends on.
+
 ## v0.30.0 — 2026-12-10
 
 ### Fixes

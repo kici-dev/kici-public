@@ -2,18 +2,26 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const directCalls: Array<{ fn: string; url: unknown }> = [];
 
+const record = (fn: string, result: unknown) => async (url: unknown) => {
+  directCalls.push({ fn, url });
+  return result;
+};
+
 vi.mock('@kici-dev/shared', async (importActual) => {
   const actual = await importActual<typeof import('@kici-dev/shared')>();
-  const record = (fn: string, result: unknown) => async (url: unknown) => {
-    directCalls.push({ fn, url });
-    return result;
-  };
   return {
     ...actual,
     prunePeerCredentialsDirect: record('prunePeerCredentialsDirect', { deleted: 0 }),
     resetRaftStateDirect: record('resetRaftStateDirect', { rowsDeleted: 0 }),
-    purgeSecretBackendsDirect: record('purgeSecretBackendsDirect', { deleted: 0 }),
     purgeContextsDirect: record('purgeContextsDirect', { contextsDeleted: 0, heldRunsDeleted: 0 }),
+  };
+});
+
+vi.mock('./commands/shared/secret-direct.js', async (importActual) => {
+  const actual = await importActual<typeof import('./commands/shared/secret-direct.js')>();
+  return {
+    ...actual,
+    purgeStaleBackendsDirect: record('purgeStaleBackendsDirect', { stale: [], kept: [] }),
   };
 });
 
@@ -29,7 +37,7 @@ const ENV_DB = 'postgresql://env-host/kici';
 const DB_ONLY_COMMANDS: Array<{ argv: string[]; fn: string }> = [
   { argv: ['peer', 'prune-credentials', '--filter', 'keep-%'], fn: 'prunePeerCredentialsDirect' },
   { argv: ['peer', 'reset-raft-state'], fn: 'resetRaftStateDirect' },
-  { argv: ['backend', 'purge-stale'], fn: 'purgeSecretBackendsDirect' },
+  { argv: ['backend', 'purge-stale'], fn: 'purgeStaleBackendsDirect' },
   { argv: ['context', 'purge'], fn: 'purgeContextsDirect' },
 ];
 

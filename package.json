@@ -1,6 +1,6 @@
 {
   "name": "kici-monorepo",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.28.6",
@@ -47,7 +47,7 @@
     "turbo": "2.11.9",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.71.2",
-    "vitest": "^5.0.5",
+    "vitest": "^5.1.2",
     "yaml": "^2.9.1"
   }
 }

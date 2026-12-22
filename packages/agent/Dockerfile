@@ -163,7 +163,10 @@ FROM ${DHI_PREFIX}/node:24.22.3-0-debian13-dev@sha256:9354eb131b6856f43fc9c7eba8
 # refuses every install while an installed package has an unmet dependency —
 # APT::Get::Fix-Broken and `apt-get install -f <pkg>` do not change that with
 # the apt 3 solver. An image without perl leaves a job unable to install
-# anything.
+# anything. The perl packages are named on the install line so that apt moves
+# them to DHI's newest rebuild: the base tag keeps the build it was made with,
+# and apt leaves an installed package alone unless it is named. Their SBOM stubs
+# go for the reason given for libcurl below.
 #
 # curl and libcurl4t64 are installed as an explicitly matched pair, and the
 # `--allow-downgrades` this needs is NOT a security downgrade.
@@ -232,7 +235,10 @@ RUN apt-get -o Acquire::Retries=6 update \
        git bash "curl=$CURL_VER" "libcurl4t64=$CURL_VER" gzip xz-utils iptables tini \
        "libncursesw6=$NCURSES_VER" "libtinfo6=$NCURSES_VER" \
        procps hostname iproute2 iputils-ping unzip zstd jq file less rsync sudo passwd \
+       perl perl-base perl-modules-5.40 libperl5.40 \
   && rm -f /var/lib/dpkg/status.d/libcurl4t64 /var/lib/dpkg/status.d/libtinfo6 \
+       /var/lib/dpkg/status.d/perl /var/lib/dpkg/status.d/perl-base \
+       /var/lib/dpkg/status.d/perl-modules-5.40 /var/lib/dpkg/status.d/libperl5.40 \
   && DEBIAN_FRONTEND=noninteractive pam-auth-update --package --force \
   && update-alternatives --install /usr/bin/which which /usr/bin/which.debianutils 0 \
   && groupadd --system --gid 1990 kici-sudo \

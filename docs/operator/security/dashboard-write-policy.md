@@ -64,7 +64,7 @@ Dual-control for held runs on a Platform-attached deployment — routing approva
 The **sensitivity** bucket describes the threat each operation participates in when routed through the dashboard:
 
 - `plaintext` — the operation carries a customer-supplied value (a secret value, a variable value). Under `permissive` the plaintext traverses the control plane's process memory on its way to the orchestrator. Under `encrypted` the control plane relays only ciphertext, and a secret value is always encrypted. Disabling these routes the value through `kici-admin` (operator's machine → orchestrator HTTP admin API), and the control plane never sees the value at all.
-- `authority` — the operation reshapes the orchestrator's resolution tree or RBAC posture (environment CRUD, bindings, scope rename / delete). No plaintext, but the action's authority is the operator's, not the dashboard user's.
+- `authority` — the operation reshapes the orchestrator's resolution tree or RBAC posture (context CRUD, bindings, scope rename / delete). No plaintext, but the action's authority is the operator's, not the dashboard user's.
 - `dispatch` — the operation releases or cancels execution (held-run approve / reject, DLQ retry / discard, registration disable / delete, scaler topology). Routing dispatch through `kici-admin` keeps the dispatch decision on the operator's side of the trust boundary.
 
 ## Who can flip the switches
@@ -131,7 +131,7 @@ Disable the two `plaintext` operations:
 kici-admin org-settings dashboard-writes set --org <org-id> --sensitivity=plaintext --enabled=false
 ```
 
-Effect: secret values and variable values enter the orchestrator only through `kici-admin secret set` and `kici-admin variable set`. The SaaS control plane never receives those plaintext values, so a control-plane compromise cannot exfiltrate them during the breach window. Secret names, scopes, environment bindings, and every read path remain on the dashboard.
+Effect: secret values and variable values enter the orchestrator only through `kici-admin secret set` and `kici-admin variable set`. The SaaS control plane never receives those plaintext values, so a control-plane compromise cannot exfiltrate them during the breach window. Secret names, scopes, context bindings, and every read path remain on the dashboard.
 
 The CLI exposes five input modes (interactive prompt, stdin pipe, file, environment variable, argv) so ops engineers and CI scripts can both write secrets without ever pasting plaintext into a shell history — see [Secrets — operator path](./secrets.md#cli-input-modes).
 
@@ -221,7 +221,7 @@ A policy-denied request at this layer:
 
 - Returns the same structured envelope on the WebSocket so the client (whether the dashboard SPA or a test harness) sees the same shape it would have seen at the HTTP layer.
 - Records an `access_log` row with `outcome='denied'` and `error_message = 'operation_disabled:<op>'`. This row is queryable via `kici-admin access-log list` and the dashboard's Activity page.
-- Never touches the secret store, the environment store, or any other mutating dependency. The handler short-circuits before any side effect.
+- Never touches the secret store, the context store, or any other mutating dependency. The handler short-circuits before any side effect.
 
 A parallel static-grep test asserts that every operation has at least one orchestrator handler with a corresponding `enforcePolicy` call.
 

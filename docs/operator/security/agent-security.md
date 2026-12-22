@@ -216,7 +216,7 @@ The Firecracker backend provides VM-level isolation combined with defense-in-dep
 | Mechanism                | Container                                                                                                                                                                                                                                                                                                                                       | Bare-metal                                                                                                                                                         | Bare-metal + bwrap                                                              | Firecracker                                                                                                                                                                           |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Process isolation**    | PID namespace (container)                                                                                                                                                                                                                                                                                                                       | None                                                                                                                                                               | PID namespace (bwrap)                                                           | VM PID namespace                                                                                                                                                                      |
-| **Filesystem isolation** | Container rootfs                                                                                                                                                                                                                                                                                                                                | None                                                                                                                                                               | Read-only system mounts, writable workspace only                                | VM ext4 rootfs (full copy per job)                                                                                                                                                    |
+| **Filesystem isolation** | Container rootfs                                                                                                                                                                                                                                                                                                                                | None                                                                                                                                                               | Read-only system mounts, writable workspace only                                | Read-only ext4 rootfs + overlay drive per VM                                                                                                                                          |
 | **Network isolation**    | `kici-jobs` bridge + nftables RFC1918 and metadata blocking, plus a host-access filter that leaves DNS on the bridge gateway as the only reachable host service (default: on; needs `NET_ADMIN`, otherwise warns and falls back to unfiltered egress). `KICI_SANDBOX_NETWORK=host` and a per-job `sandbox: { network: 'host' }` grant bypass it | None in process mode. In container mode the agent container joins the isolated agent network and gets the same per-address nftables rules as the container backend | Loopback only (`--unshare-net`)                                                 | Per-VM TAP with bridge port isolation (no VM-to-VM traffic) + per-VM nftables rules blocking RFC1918 and cloud metadata, ahead of the host baseline, plus the same host-access filter |
 | **Resource limits**      | CPU (NanoCpus) + memory (cgroups) via `resources:` config, plus a 4096-process ceiling on the agent container                                                                                                                                                                                                                                   | Process mode: cgroups when `enforceCgroups` is on, otherwise advisory. Container mode: the same CPU, memory and process ceilings as the container backend          | None (use OS-level cgroups/ulimit)                                              | vCPU count + memory (MiB) per VM                                                                                                                                                      |
 | **Credential isolation** | Environment allowlist (KICI\_\* excluded from the child) + the agent's own credentials removed from its environment after boot                                                                                                                                                                                                                  | Same, **but the child shares the agent's uid** unless `KICI_RUNNER_USER` is set — see the note below                                                               | Same; the namespace hides the agent's pid, and the uid still matches outside it | Environment allowlist + MMDS cleared after boot                                                                                                                                       |
@@ -310,9 +310,9 @@ The sandbox environment is constructed from a 7-layer merge (later overrides ear
 
 3. **KICI\_\* system vars** -- Orchestrator-generated variables passed via `userEnv`
 
-4. **Org-level environment vars** -- Variables from the environment configuration (pre-merged by the orchestrator)
+4. **Org-level context variables** -- Variables of the contexts the job binds (pre-merged by the orchestrator)
 
-5. **Source-level environment overrides** -- Per-source overrides merged into the environment vars by the orchestrator
+5. **Source-level overrides** -- Per-source overrides merged into the context variables by the orchestrator
 
 6. **Job env** -- SDK-defined `env` field from the lock file, evaluated by the orchestrator
 
@@ -437,7 +437,7 @@ KICI_SANDBOX=true
 
 When set, the agent wraps every workflow runner fork in `bwrap` with the namespaces and mounts described below. Ensure `bwrap` is installed on the host (see system requirements). The default is `false` — the bare-metal sandbox runs workflow code as a plain forked Node.js process with only environment sanitization.
 
-The orchestrator validates `bwrap` availability at **startup** when `KICI_AGENT_ENV_KICI_SANDBOX=true` is set: if the binary is missing the orchestrator exits with a clear error rather than failing every job at dispatch time. `bwrap` is **Linux only** — there is no equivalent on macOS or Windows, so the option is rejected on those platforms.
+The orchestrator validates `bwrap` availability at **startup** when `KICI_AGENT_ENV_KICI_SANDBOX=true` is set, or when a bare-metal label set sets `KICI_SANDBOX: 'true'` in its `env`. If the binary is missing, the orchestrator exits with a clear error rather than failing every job at dispatch time. `bwrap` is **Linux only** — there is no equivalent on macOS or Windows, so the option is rejected on those platforms.
 
 #### Network mode
 
@@ -484,7 +484,7 @@ apt install slirp4netns
 
 - **Resource limits** -- CPU/memory limits are not enforced by bwrap. Use cgroups or container runtime for resource control.
 
-> **Note:** Network isolation via `--unshare-net` is now enabled by default when bwrap is active. Customer workflow code has no external network access (loopback only). This is intentionally strict -- bare-metal is for trusted environments.
+> **Note:** Network isolation via `--unshare-net` is enabled by default when bwrap is active. Customer workflow code has no external network access (loopback only). This is intentionally strict -- bare-metal is for trusted environments.
 
 ### Filesystem mount details
 
@@ -499,7 +499,9 @@ apt install slirp4netns
 | /etc/ssl                       | /etc/ssl           | read-only       |
 | /etc/hosts (if exists)         | /etc/hosts         | read-only       |
 | /etc/nsswitch.conf (if exists) | /etc/nsswitch.conf | read-only       |
-| Node.js binary dir             | (same path)        | read-only       |
+| Node.js install dir            | (same path)        | read-only       |
+| Workflow runner and its deps   | (same path)        | read-only       |
+| Local `file://` clone source   | (same path)        | read-only       |
 | Host TLS trust paths (if set)  | /run/kici/trust/…  | read-only       |
 | Workspace                      | /workspace         | read-write      |
 | (new)                          | /dev               | private         |
@@ -510,10 +512,11 @@ apt install slirp4netns
 
 The agent selects the sandbox backend using this priority:
 
-1. **Container config** in job dispatch -- If the job includes container configuration, uses ContainerSandbox
-2. **KICI_EXECUTION_MODE** env var -- Explicit backend selection (`container`, `bare-metal`, `firecracker`)
-3. **KICI_SCALER_MANAGED=1** detection -- Agents managed by the Firecracker scaler use FirecrackerSandbox
-4. **Default** -- Falls back to BareMetalSandbox (sandbox=false)
+1. **Job-image agent** -- An agent that the scaler starts from the job's own `container:` image runs the steps in place with BareMetalSandbox
+2. **Container config** in job dispatch -- If the job includes container configuration, uses ContainerSandbox
+3. **KICI_EXECUTION_MODE** env var -- Explicit backend selection (`container`, `bare-metal`, `firecracker`)
+4. **KICI_SCALER_MANAGED=1** detection -- Agents managed by the Firecracker scaler use FirecrackerSandbox
+5. **Default** -- Falls back to BareMetalSandbox, with bwrap only when `KICI_SANDBOX=true`
 
 Set `KICI_EXECUTION_MODE` in the agent's environment to override automatic detection:
 
@@ -521,7 +524,7 @@ Set `KICI_EXECUTION_MODE` in the agent's environment to override automatic detec
 # Force container mode
 export KICI_EXECUTION_MODE=container
 
-# Force bare-metal with bwrap (requires bubblewrap installed)
+# Force bare-metal; add KICI_SANDBOX=true for bwrap (requires bubblewrap installed)
 export KICI_EXECUTION_MODE=bare-metal
 
 # Force Firecracker mode (only inside Firecracker VMs)

@@ -48,11 +48,14 @@ Your checkout is read-only by default. Opening a write window is explicit:
 ```typescript
 step('tag', async ({ $, repo }) => {
   await $`git tag v${version}`;
-  await repo.withWrite({ permissions: { contents: 'write' } }, async () => {
+  await repo!.withWrite({ permissions: { contents: 'write' } }, async () => {
     await $`git push origin v${version}`;
   });
 });
 ```
+
+`repo` is typed as optional. It is present in every job that checks out, so the
+`!` is safe there.
 
 Inside the callback, git operations on that repository use a write credential.
 Outside it they do not, so an accidental push elsewhere in the job fails.
@@ -64,7 +67,7 @@ being pushed — changing anything under `.github/workflows/` additionally requi
 `workflows`:
 
 ```typescript
-await repo.withWrite({ permissions: { contents: 'write', workflows: 'write' } }, async () => {
+await repo!.withWrite({ permissions: { contents: 'write', workflows: 'write' } }, async () => {
   await $`git push origin HEAD`;
 });
 ```
@@ -103,7 +106,7 @@ that run in the job's checkout (`repo.path`) and reach an SSH URL. KiCI does
 not change `origin`, which stays an HTTPS URL. Name the SSH URL in the push:
 
 ```typescript
-await repo.withWrite({ permissions: { contents: 'write' }, credential: 'pages' }, async () => {
+await repo!.withWrite({ permissions: { contents: 'write' }, credential: 'pages' }, async () => {
   await $`git push git@github.com:acme/site.git HEAD:refs/heads/gh-pages`;
 });
 ```
@@ -269,11 +272,11 @@ dynamicJob('shards', {
     forge: { kind: 'token', tokenSecret: 'ci:FORGE_PAT' },
   },
   generate: async ({ ctx }) =>
-    ctx.event.payload.targets.map((target) =>
+    (ctx.event?.payload?.targets as string[]).map((target) =>
       job(`publish-${target}`, {
         runsOn: 'linux',
         run: async ({ $, repo }) => {
-          await repo.withWrite(
+          await repo!.withWrite(
             { permissions: { contents: 'write' }, credential: 'forge' },
             async () => {
               await $`git push origin HEAD`;

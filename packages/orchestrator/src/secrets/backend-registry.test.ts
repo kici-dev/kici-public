@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BackendRegistry } from './backend-registry.js';
 import { encrypt, decrypt, deriveKey } from '@kici-dev/shared';
 import { createMockDb } from '../__test-helpers__/mock-db.js';
+import { UnavailableBackendStore } from './unavailable-backend-store.js';
+import { VaultSecretStore } from './vault-secret-store.js';
 
 // ── Test fixtures ──────────────────────────────────────────────
 
@@ -455,5 +457,137 @@ describe('BackendRegistry.rotateKey', () => {
 
     const result = await registry.rotateKey();
     expect(result).toEqual({ reEncrypted: 0, skipped: 0 });
+  });
+});
+
+describe('BackendRegistry.loadStoresIfChanged', () => {
+  const sentinel = () =>
+    makeEncryptedRow(testKey, {}, { id: 'pg-id', name: 'pg', config_encrypted: '' });
+  // Each call encrypts again under a fresh IV, so two calls give two ciphertexts.
+  const sealA = () =>
+    makeEncryptedRow(testKey, { url: 'https://a.example' }, { id: 'a-id', name: 'pg-a' });
+  const rowA = sealA();
+  const extra = () => ({ ...rowA });
+
+  async function fingerprintOf(rows: unknown[]) {
+    const { db } = createMockDb({ selectRows: rows });
+    const registry = new BackendRegistry(db, testKey);
+    return (await registry.loadStoresIfChanged(makeAuditLogger())).fingerprint;
+  }
+
+  it('builds the stores when no fingerprint is known', async () => {
+    const { db } = createMockDb({ selectRows: [sentinel(), extra()] });
+    const registry = new BackendRegistry(db, testKey);
+
+    const result = await registry.loadStoresIfChanged(makeAuditLogger());
+
+    expect([...result.stores!.keys()].sort()).toEqual(['pg', 'pg-a']);
+    expect(result.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('builds no stores while the rows hash to the known fingerprint', async () => {
+    const rows = [sentinel(), extra()];
+    const { db } = createMockDb({ selectRows: rows });
+    const registry = new BackendRegistry(db, testKey);
+    const first = await registry.loadStoresIfChanged(makeAuditLogger());
+
+    const second = await registry.loadStoresIfChanged(makeAuditLogger(), first.fingerprint);
+
+    // fails-when: the fingerprint changes between two reads of the same rows.
+    expect(second).toEqual({ fingerprint: first.fingerprint, stores: null });
+  });
+
+  it('keeps the fingerprint when only the health and sync columns change', async () => {
+    const before = await fingerprintOf([sentinel(), extra()]);
+    const after = await fingerprintOf([
+      sentinel(),
+      {
+        ...extra(),
+        health_status: 'unhealthy',
+        last_health_check_at: new Date(),
+        last_sync_at: new Date(),
+        last_sync_error: 'timeout',
+        scope_count: 7,
+      },
+    ]);
+
+    // breaks-if-wrong: the periodic health and sync checks would rebuild the
+    // stores, and log in to Vault again, after each check.
+    expect(after).toBe(before);
+  });
+
+  it('changes the fingerprint when a backend is added, removed or re-keyed', async () => {
+    const base = await fingerprintOf([sentinel(), extra()]);
+    const removed = await fingerprintOf([sentinel()]);
+    const added = await fingerprintOf([
+      sentinel(),
+      extra(),
+      makeEncryptedRow(testKey, { url: 'https://b.example' }, { id: 'b-id', name: 'pg-b' }),
+    ]);
+    const reKeyed = await fingerprintOf([
+      sentinel(),
+      { ...extra(), config_encrypted: sealA().config_encrypted },
+    ]);
+    const reAdded = await fingerprintOf([sentinel(), { ...extra(), id: 'a-id-2' }]);
+
+    // fails-when: the fingerprint leaves out the row set, the ciphertext or the row id.
+    expect(new Set([base, removed, added, reKeyed, reAdded]).size).toBe(5);
+  });
+
+  it('excludes a disabled backend from the stores and the fingerprint', async () => {
+    const enabledOnly = await fingerprintOf([sentinel()]);
+    const withDisabled = await fingerprintOf([sentinel(), { ...extra(), enabled: false }]);
+
+    expect(withDisabled).toBe(enabledOnly);
+  });
+});
+
+describe('BackendRegistry store build with a row that cannot be built', () => {
+  const goodRow = () =>
+    makeEncryptedRow(testKey, { url: 'https://a.example' }, { id: 'a-id', name: 'pg-a' });
+  const noUrlVaultRow = () =>
+    makeEncryptedRow(
+      testKey,
+      { authMethod: 'token', token: 's.abc' },
+      { id: 'v-id', name: 'vault-bad', backend_type: 'vault' },
+    );
+
+  it('builds the other rows and maps an invalid vault config to an unavailable store', async () => {
+    const { db } = createMockDb({ selectRows: [goodRow(), noUrlVaultRow()] });
+    const registry = new BackendRegistry(db, testKey);
+
+    // fails-when: the invalid row rejects the whole load, so every job fails.
+    const { stores } = await registry.loadStoresIfChanged(makeAuditLogger());
+
+    expect(stores!.get('pg-a')).not.toBeInstanceOf(UnavailableBackendStore);
+    const bad = stores!.get('vault-bad');
+    expect(bad).toBeInstanceOf(UnavailableBackendStore);
+    await expect(bad!.getAllSecrets('org-1')).rejects.toThrow(
+      /secret backend 'vault-bad' has an invalid config/,
+    );
+  });
+
+  it('maps a row that decrypts under no configured key to an unavailable store', async () => {
+    const stranded = makeEncryptedRow(oldKey, { url: 'https://s.example' }, { name: 'stranded' });
+    const { db, mocks } = createMockDb({ selectRows: [goodRow(), stranded] });
+    const registry = new BackendRegistry(db, testKey);
+
+    const stores = await registry.loadAllStores(makeAuditLogger());
+
+    await expect(stores.get('stranded')!.getAllSecrets('org-1')).rejects.toThrow(
+      /secret backend 'stranded'.*KICI_SECRET_KEY_OLD/s,
+    );
+    expect(stores.has('pg-a')).toBe(true);
+    expect(mocks.updateTable).not.toHaveBeenCalled();
+  });
+
+  it('builds a valid vault row into a working store', async () => {
+    const { db } = createMockDb({ selectRows: [makeBackendRow()] });
+    const registry = new BackendRegistry(db, testKey);
+
+    const stores = await registry.loadAllStores(makeAuditLogger());
+
+    // breaks-if-wrong: a valid vault config must still build its Vault store.
+    expect(stores.get('my-vault')).toBeInstanceOf(VaultSecretStore);
   });
 });

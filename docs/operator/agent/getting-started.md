@@ -152,15 +152,22 @@ readinessProbe:
 
 The agent exports Prometheus metrics with the `kici_agent_` prefix:
 
-| Metric                              | Type      | Description                            |
-| ----------------------------------- | --------- | -------------------------------------- |
-| `kici_agent_jobs_total`             | Counter   | Total completed jobs (labels: status)  |
-| `kici_agent_jobs_active`            | Gauge     | Currently running jobs                 |
-| `kici_agent_steps_total`            | Counter   | Total completed steps (labels: status) |
-| `kici_agent_step_duration_seconds`  | Histogram | Step execution duration                |
-| `kici_agent_clone_duration_seconds` | Histogram | Git clone duration                     |
-| `kici_agent_log_bytes_total`        | Counter   | Total log bytes streamed               |
-| `kici_agent_connection_status`      | Gauge     | WebSocket connection (0/1)             |
+| Metric                                           | Type      | Description                                                          |
+| ------------------------------------------------ | --------- | -------------------------------------------------------------------- |
+| `kici_agent_jobs_total`                          | Counter   | Total completed jobs (labels: status)                                |
+| `kici_agent_jobs_active`                         | Gauge     | Currently running jobs                                               |
+| `kici_agent_steps_total`                         | Counter   | Total completed steps (labels: status)                               |
+| `kici_agent_step_duration_seconds`               | Histogram | Step execution duration                                              |
+| `kici_agent_clone_duration_seconds`              | Histogram | Git clone duration                                                   |
+| `kici_agent_log_bytes_total`                     | Counter   | Total log bytes streamed                                             |
+| `kici_agent_log_backpressure_active`             | Gauge     | Log streaming under backpressure (0/1, labels: mode)                 |
+| `kici_agent_log_backpressure_events_total`       | Counter   | Times log streaming entered backpressure (labels: mode)              |
+| `kici_agent_log_lines_dropped_total`             | Counter   | Log lines dropped under backpressure                                 |
+| `kici_agent_connection_status`                   | Gauge     | WebSocket connection (0/1)                                           |
+| `kici_agent_between_jobs_reset_total`            | Counter   | Runs of the between-jobs reset command (labels: status)              |
+| `kici_agent_between_jobs_reset_duration_seconds` | Histogram | Between-jobs reset command duration                                  |
+| `kici_agent_orphans_reaped_total`                | Counter   | Leftover processes killed between jobs                               |
+| `kici_agent_orphan_cleanup_total`                | Counter   | Declared cleanups re-run after a hard-killed runner (labels: status) |
 
 ## Provisioning agents need broad host privileges
 

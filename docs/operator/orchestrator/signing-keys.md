@@ -143,7 +143,7 @@ and an attestation is signed once and never re-signed. Therefore:
 
 - **Losing the private key forces a routine rotation, not data loss.** Generate a
   fresh key (`kici-admin signing-key rotate`); its public half is appended to the
-  retained set and the old `kid` goes `retired` and stays in the JWKS, so all of
+  retained set and the old `kid` goes `retiring` and stays in the JWKS, so all of
   its history keeps verifying. The only cost is a new `kid` for future
   attestations.
 - **The only irreversible loss is losing the accumulated public JWKS** (for

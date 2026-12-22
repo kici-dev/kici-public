@@ -18,7 +18,12 @@ import {
   type TestTriggerInput,
 } from './test-pipeline.js';
 import type { ProcessingDeps } from './processor.js';
-import { TestTriggerStatus, changedFilesStatusSchema, type ActorPrincipal } from '@kici-dev/engine';
+import {
+  InventoryLifecycleClass,
+  TestTriggerStatus,
+  changedFilesStatusSchema,
+  type ActorPrincipal,
+} from '@kici-dev/engine';
 import { lockFileFixture, staticJob } from '../__test-helpers__/lock-fixtures.js';
 
 describe('repoIdentityFromInlineInput', () => {
@@ -431,7 +436,7 @@ describe('processTestTrigger', () => {
         agentId: 'a1',
         host: 'h1',
         labels: ['kici:os:linux'],
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         connectedInstanceId: 'inst-1',
         status: 'ready',
         platform: 'linux',
@@ -442,7 +447,7 @@ describe('processTestTrigger', () => {
         agentId: 'a2',
         host: 'h2',
         labels: ['kici:os:linux'],
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         connectedInstanceId: 'inst-1',
         status: 'ready',
         platform: 'linux',
@@ -479,7 +484,7 @@ describe('processTestTrigger', () => {
         agentId: 'a1',
         host: 'web-01',
         labels: ['role:web'],
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         connectedInstanceId: 'inst-1',
         status: 'ready',
         platform: 'linux',
@@ -490,7 +495,7 @@ describe('processTestTrigger', () => {
         agentId: 'a2',
         host: 'db-01',
         labels: ['role:db'],
-        lifecycleClass: 'static',
+        lifecycleClass: InventoryLifecycleClass.enum.static,
         connectedInstanceId: 'inst-1',
         status: 'ready',
         platform: 'linux',

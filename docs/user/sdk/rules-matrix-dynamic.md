@@ -318,7 +318,7 @@ interface MatrixJobOutputs<T = Record<string, unknown>> {
 The suffix key matches the child job's display name: `byMatrix['a']` for a single-dimension `['a', 'b']` matrix, and for a multi-dimension combination the values ordered by dimension name — `byMatrix['arm64, linux']` for `{ arch: 'arm64', os: 'linux' }`. Use `isMatrixJobOutputs` (or `'byMatrix' in result`) to discriminate:
 
 ```typescript
-import { isMatrixJobOutputs } from '@kici-dev/sdk';
+import { isMatrixJobOutputs, step } from '@kici-dev/sdk';
 
 step('collect', async ({ jobOutputs }) => {
   const out = jobOutputs(buildMatrixJob);

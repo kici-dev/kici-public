@@ -14,10 +14,10 @@ KiCI keeps two orchestrator-side audit tables — `access_log` and `secret_audit
 
 The split matters:
 
-- `access_log` answers "who read run Z's payload?" and "who cancelled job Q via the admin API?". It covers every read attributable to an `ActorPrincipal`, plus the orchestrator-admin mutations that now flow through the Bearer-authed `/api/v1/admin/*` surface (including `POST /api/v1/admin/runs/:runId/cancel`).
-- `secret_audit_log` is the always-consistent transactional audit trail for secret **writes** (and secret **reveals** when they come in via the legacy `/admin/runs/:runId/secret-outputs?reveal=true` path). It stays separate from `access_log` because secret mutations must not depend on a best-effort writer.
+- `access_log` answers "who read run Z's payload?" and "who cancelled job Q via the admin API?". It covers every read attributable to an `ActorPrincipal`, plus the orchestrator-admin mutations that go through the Bearer-authed `/api/v1/admin/*` surface (including `POST /api/v1/admin/runs/:runId/cancel`).
+- `secret_audit_log` is the audit trail for secret **writes** (and secret **reveals** when they come in via the legacy `/admin/runs/:runId/secret-outputs?reveal=true` path). It stays separate from `access_log` because secret mutations must not depend on a best-effort writer.
 
-`access_log` is explicitly best-effort: insert failures are logged and swallowed so a broken audit table never takes down dashboard reads. `secret_audit_log` stays as the source of truth for secret mutations because those must commit inside the same transaction as the DB change.
+`access_log` is explicitly best-effort: insert failures are logged and swallowed so a broken audit table never takes down dashboard reads. `secret_audit_log` is the source of truth for secret mutations. The orchestrator writes the row right after the mutation and waits for it. A failed insert fails the request, although the mutation itself already took effect.
 
 ### Access-log origins (`source`)
 
@@ -27,9 +27,9 @@ Every `access_log` row carries a `source` naming how the action reached the orch
 - **`admin_http`** — a call to the orchestrator's Bearer-authed `/api/v1/admin/*` surface.
 - **`admin_cli`** — the direct-DB `kici-admin` subcommands that act straight against Postgres, bypassing the admin HTTP API. These are attributed to a `service_account` actor keyed on the operator's OS identity (`<user>@<host>`) since there is no dashboard login on the box. The recording subcommands are:
   - `host declare`, `host remove` — emit `fleet.host.declare` / `fleet.host.remove` (the same action values as the dashboard fleet-write path, so the two transports are audit-parity).
-  - `db migrate --database-url`, `db fresh`, `db ensure`, `db create-role`, `db create-readonly-user`, `db reindex`, `db refresh-collation-version` — provisioning and maintenance DDL, emitting the matching `db.*` action against a `database` target.
+  - `db migrate --database-url`, `db fresh`, `db ensure`, `db create-role`, `db create-readonly-user`, `db reindex`, `db refresh-collation-version`, `db analyze` — provisioning and maintenance operations, emitting the matching `db.*` action against a `database` target.
 
-  The bootstrap-provisioning subcommands (`ensure`, `create-role`) connect to an admin database with no `access_log` table, so their row is recorded best-effort to the orchestrator's own database (`KICI_DATABASE_URL`). During pure bootstrap, before that database exists, the subcommand's stderr banner is the audit floor. The subcommands that operate on the orchestrator's own schema-bearing database (`migrate`, `fresh`, `reindex`, `refresh-collation-version`, `create-readonly-user`) record straight into that database's `access_log`. Read-only subcommands (`db check-schema`, `db schema-diff`, `db collation-check`, `host list`, `host get`, `remote-source show`) emit no row.
+  The bootstrap-provisioning subcommands (`ensure`, `create-role`) connect to an admin database with no `access_log` table, so their row is recorded best-effort to the orchestrator's own database (`KICI_DATABASE_URL`). During pure bootstrap, before that database exists, the subcommand's stderr banner is the audit floor. The subcommands that operate on the orchestrator's own schema-bearing database (`migrate`, `fresh`, `reindex`, `refresh-collation-version`, `analyze`, `create-readonly-user`) record straight into that database's `access_log`. Read-only subcommands (`db check-schema`, `db schema-diff`, `db collation-check`, `db stats-check`, `host list`, `host get`, `remote-source show`) emit no row.
 
 - **`agent`** — actions attributed to an agent credential.
 
@@ -51,11 +51,11 @@ After the overrides, each action falls into one of three buckets:
 | **sample**     | Hash-based stable sampling on `(actor key, requestId)` so a single user's poll trace is coherent — either every poll lands in the sample or none do. Denied/error always recorded. | `run.detail.read` (5%), `run.structured.read` (5%), `runs.list.read` (5%), `runs.filters.read` (5%), `event_log.list.read` (5%), `sources.list.read` (10%), `run.orch_logs.read` (10%), `step.logs.read` (10%), `context.list.read` (10%), `registration.list.read` (10%), `global_workflows.get.read` (10%), `context.get.read` (20%), `context.history.read` (20%), `held_run.list.read` (20%), `context_binding.list.read` (20%), `backend.list.read` (20%), `backend.get.read` (20%), `event_dlq.list.read` (20%). |
 | **rate_limit** | At most one allowed row per actor per minute, in-memory token bucket. Denied/error always recorded.                                                                                | `diagnostics.read`, `scaler.capacity.read`, `scaler.agents.read`, `scaler.orphans.read`, `fleet.read` (one row per actor per minute each).                                                                                                                                                                                                                                                                                                                                                                             |
 
-The `secret_audit_log` writer always records a denied entry, then samples `resolve` and `resolve_named` allowed entries at **1%** (job-execution credential fetches; volume is per-step, not per-user). Every other secret action — `setSecret`, `deleteSecret`, `createScope`, `renameScope`, `deleteScope`, `rotateKey`, `secret-outputs.reveal` — bypasses the sampler because those rows are transactional with their mutation and must always land.
+The `secret_audit_log` writer always records a denied entry, then samples `resolve` and `resolve_named` allowed entries at **1%** (job-execution credential fetches; volume is per-step, not per-user). Every other secret action — `setSecret`, `deleteSecret`, `createScope`, `renameScope`, `deleteScope`, `rotateKey`, `secret-outputs.reveal` — bypasses the sampler, because each of those rows must always land.
 
 Why this shape:
 
-- **Volume.** Before sampling, every dashboard render of a run-detail page produced ~5 `access_log` rows; the infrastructure page (an internal-ops view that no human ever audits) was the worst offender. Sampling and rate-limiting cut this by an estimated 80% without losing a single forensically-interesting event.
+- **Volume.** One dashboard render of a run-detail page issues several audited reads, and the infrastructure page polls. Sampling and rate-limiting keep those reads from filling the table, and they never drop a denied or failed attempt.
 - **Compliance preserved.** Denied/error and platform_operator overrides keep the events that matter — failed attempts, support-read break-glass — at full fidelity regardless of sampling.
 - **Mutations untouched.** The sampler never drops a mutation. Every `run.cancel`, `secret.set`, `held_run.approve`, etc. always records.
 
@@ -131,24 +131,24 @@ kici-admin access-log show <accessLogId>
 
 Common flags for `list`:
 
-| Flag            | Meaning                                                                                 |
-| --------------- | --------------------------------------------------------------------------------------- |
-| `--org`         | Filter by customer org                                                                  |
-| `--actor-type`  | `user` / `api_key` / `service_account` / `platform_operator` / `system`                 |
-| `--actor-id`    | Actor identifier (OIDC sub for user, key id, etc.)                                      |
-| `--action`      | Dotted action name (e.g. `run.detail.read`, `secret.reveal`, `run.cancel`)              |
-| `--source`      | `platform_proxy` / `admin_http` / `admin_cli` / `agent`                                 |
-| `--outcome`     | `allowed` / `denied` / `error`                                                          |
-| `--target-type` | `run` / `job` / `step` / `payload` / `event_log` / `secret_scope` / `environment` / ... |
-| `--target-id`   | Target identifier                                                                       |
-| `--from`        | ISO-8601 lower bound (inclusive)                                                        |
-| `--to`          | ISO-8601 upper bound (exclusive)                                                        |
-| `--q`           | Substring of `error_message` (trigram-indexed full-text search)                         |
-| `--agent-label` | Only rows whose acting credential carried this exact agent label                        |
-| `--agent-only`  | Only agent-attributed rows (any agent label present)                                    |
-| `--limit`       | Max results, default 50, max 200                                                        |
-| `--cursor`      | Opaque cursor from a previous `nextCursor`                                              |
-| `--json`        | Emit raw JSON                                                                           |
+| Flag            | Meaning                                                                             |
+| --------------- | ----------------------------------------------------------------------------------- |
+| `--org`         | Filter by customer org                                                              |
+| `--actor-type`  | `user` / `api_key` / `service_account` / `platform_operator` / `system`             |
+| `--actor-id`    | Actor identifier (OIDC sub for user, key id, etc.)                                  |
+| `--action`      | Dotted action name (e.g. `run.detail.read`, `secret.reveal`, `run.cancel`)          |
+| `--source`      | `platform_proxy` / `admin_http` / `admin_cli` / `agent`                             |
+| `--outcome`     | `allowed` / `denied` / `error`                                                      |
+| `--target-type` | `run` / `job` / `step` / `payload` / `event_log` / `secret_scope` / `context` / ... |
+| `--target-id`   | Target identifier                                                                   |
+| `--from`        | ISO-8601 lower bound (inclusive)                                                    |
+| `--to`          | ISO-8601 upper bound (exclusive)                                                    |
+| `--q`           | Substring of `error_message` (trigram-indexed full-text search)                     |
+| `--agent-label` | Only rows whose acting credential carried this exact agent label                    |
+| `--agent-only`  | Only agent-attributed rows (any agent label present)                                |
+| `--limit`       | Max results, default 50, max 200                                                    |
+| `--cursor`      | Opaque cursor from a previous `nextCursor`                                          |
+| `--json`        | Emit raw JSON                                                                       |
 
 Enum values are source-of-truth defined in `packages/engine/src/protocol/messages/access-log.ts` — see that file for the full list of dotted actions and target types.
 
@@ -186,15 +186,15 @@ An agent-attributed row is visually distinguished on both surfaces:
 
 ## Retention — cold-store archival
 
-All audit-style tables and both `event_log` instances now flow through the cold-storage archival framework. The hot Postgres copy is bounded by a per-table warm TTL; everything older is archived to S3 (one JSONL-gzip chunk per tenant + day) and DELETEd from Postgres in the same transaction.
+All audit-style tables and the `event_log` table go through the cold-storage archival framework. The hot Postgres copy is bounded by a per-table warm TTL; everything older is archived to S3 (one JSONL-gzip chunk per tenant + day) and DELETEd from Postgres in the same transaction.
 
-| Table                      | Warm window             | Cold tail  | Read-through                                                                                                                                                  |
-| -------------------------- | ----------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `secret_audit_log`         | **30–365 days per row** | S3 forever | `kici-admin audit --include-archived` (explicit opt-in)                                                                                                       |
-| `access_log`               | **30–365 days per row** | S3 forever | `kici-admin access-log list` and the dashboard "Activity" view (transparent — no flag, cursor crosses into the cold tail automatically)                       |
-| `event_log` (Orchestrator) | **30 days**             | S3 forever | `kici-admin event-log list --routing-key <key> --include-archived`; `kici-admin event-log show <deliveryId> --routing-key <key>` always tries cold on PG miss |
+| Table                      | Warm window             | Cold tail                       | Read-through                                                                                                                                                  |
+| -------------------------- | ----------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `secret_audit_log`         | **30–365 days per row** | S3, 180 days to forever per row | `kici-admin audit --include-archived` (explicit opt-in)                                                                                                       |
+| `access_log`               | **30–365 days per row** | S3, 30 days to forever per row  | `kici-admin access-log list` and the dashboard "Activity" view (transparent — no flag, cursor crosses into the cold tail automatically)                       |
+| `event_log` (Orchestrator) | **30 days**             | S3 forever                      | `kici-admin event-log list --routing-key <key> --include-archived`; `kici-admin event-log show <deliveryId> --routing-key <key>` always tries cold on PG miss |
 
-The orchestrator-side audit tables apply **per-category** warm TTL — the row's action determines how long it stays in PG. See [Retention by category](#retention-by-category) below for the full bucket table. Neither `access_log` nor `event_log` carries an `expires_at` column; rows older than their per-category warm window are archived to S3 instead of being hard-deleted, so the cold tail is effectively forever. The per-row gzipped webhook payload at `event-log/<orgId>/<deliveryId>.json.gz` is intentionally **kept indefinitely** alongside the archived row metadata, so the dashboard delivery-detail view still resolves payload bodies for archived deliveries.
+The orchestrator-side audit tables apply **per-category** warm TTL — the row's action determines how long it stays in PG. See [Retention by category](#retention-by-category) below for the full bucket table. Neither `access_log` nor `event_log` carries an `expires_at` column; rows older than their warm window move to S3. For the two audit tables, the cold retention of the row's category then decides when the purge deletes the archived chunk. Archived `event_log` rows are kept forever. The per-row gzipped webhook payload at `event-log/<orgId>/<deliveryId>.json.gz` is intentionally **kept indefinitely** alongside the archived row metadata, so the dashboard delivery-detail view still resolves payload bodies for archived deliveries.
 
 ### Retention by category
 
@@ -207,7 +207,7 @@ The orchestrator-side audit tables (`access_log`, `secret_audit_log`) apply per-
 | **Tenant-plane reads (high volume, sampled)** | `run.detail.read`, `runs.list.read`, `run.orch_logs.read`, `step.logs.read`, `event_log.list.read`, `event_dlq.list.read`, `context.list.read`, `registration.list.read`, `backend.*.read`, `held_run.list.read`                                                                                                                                                                                                                                                                                          | 30 days          | 180 days (6m)     | Sampled at write time per the policy table — surviving rows kept for short forensics. |
 | **Tenant-plane reads (sensitive)**            | `secret.list.read`, `source_override.list.read`, `context_var.list.read`, `access_log.list.read`, `admin_tokens.list.read`, `event_log.detail.read`, `event_log.payload.read`, `run.payload.read`                                                                                                                                                                                                                                                                                                         | 180 days         | 730 days (2y)     | Lower volume, higher forensic value.                                                  |
 | **Job-execution secret resolves**             | `resolve`, `resolve_named` (in `secret_audit_log`)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 30 days          | 180 days (6m)     | Sampled at 1% in writer; surviving rows kept short.                                   |
-| **Internal-ops reads (rate-limited)**         | `diagnostics.read`, `scaler.capacity.read`, `scaler.agents.read`, `scaler.orphans.read`, `fleet.read`                                                                                                                                                                                                                                                                                                                                                                                                     | 30 days          | 30 days           | Rate-limited at write time to 1/min/actor; only denied/error survive.                 |
+| **Internal-ops reads (rate-limited)**         | `diagnostics.read`, `scaler.capacity.read`, `scaler.agents.read`, `scaler.orphans.read`, `fleet.read`                                                                                                                                                                                                                                                                                                                                                                                                     | 30 days          | 30 days           | Rate-limited at write time to one allowed row per actor per minute.                   |
 | **Support-read (upstream operator)**          | any `actor_type='platform_operator'` row regardless of action                                                                                                                                                                                                                                                                                                                                                                                                                                             | 365 days         | forever           | Non-tenant actor — full-fidelity forensic record.                                     |
 | **Cold-store internals**                      | `archive_chunk`, `purge_chunk`                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | 365 days         | forever           | Low volume, high forensic value if archiver / purger misbehaves.                      |
 | **Override — denied / error outcome**         | any action with `outcome IN ('denied', 'error')`                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 180 days         | 730 days (2y)     | Forensic full-fidelity; overrides the per-action bucket above on both dimensions.     |
@@ -238,9 +238,9 @@ Prometheus metrics surface the sweep's behavior on the `Cold storage` Grafana da
 - `cold_store_purge_bytes_total{db,table}` — gzipped bytes deleted per second.
 - `cold_store_purge_duration_seconds{db}` — sweep duration histogram.
 
-The `purge-rate-by-table` and `purge-bytes-by-table` panels visualize the first two; the duration histogram is available via the Grafana Explore for ad-hoc queries.
+The **Purge rate by table** and **Purge bytes by table** panels visualize the first two; the duration histogram is available via the Grafana Explore for ad-hoc queries.
 
-The hourly `cold-store-archive` scheduled job is the routine driver. To force one cycle on demand: `POST /api/v1/admin/scheduled-jobs/cold-store-archive/trigger` (covers `secret_audit_log` + `access_log` + `event_log` + the rest), or `kici-admin cold-store archive-now <table>` for a single adapter.
+The hourly `cold-store-archive` scheduled job is the routine driver. To force one cycle on demand: `POST /api/v1/admin/scheduled-jobs/cold-store-archive/trigger` (covers `secret_audit_log` + `access_log` + `event_log` + the rest), or `kici-admin cold-store archive-now <table>` for a single adapter. When a cycle is already in progress, the trigger waits for it and then runs a new cycle, so the forced cycle sees every row written before the request.
 
 Routine inspection (`list-chunks`, `peek-chunk`, `verify-chunk`) is documented in the cold-store operator runbook. The CLI requires ambient access to the same S3 bucket the orchestrator uses (`KICI_COLD_STORE_*` + `AWS_*` env vars sourced from the deployed orchestrator env).
 
@@ -270,9 +270,9 @@ A support session can only be opened against your organization after one of your
 Possible causes, in order of likelihood:
 
 1. **The orchestrator's schema is out of date — the `access_log` table is missing.** Run `kici-admin db check-schema` — if it returns drift, redeploy the orchestrator so pending migrations apply. When the `access_log` table is absent, the writer silently no-ops with log warnings.
-2. **`accessLogWriter` is not wired into the dashboard / admin handlers.** The handlers accept an optional writer; if the orchestrator was started without one (unusual but possible in test harnesses), reads complete but no row lands. Check orchestrator startup logs for `AccessLogWriter initialized` or equivalent.
-3. **DB connectivity problem.** The writer is deliberately best-effort: insert failures are logged at `error` level and swallowed so a broken `access_log` never takes down the dashboard. Grep orchestrator logs for `access_log insert failed` — you will see the underlying Postgres error (connection refused, disk full, etc.).
-4. **Row was archived to cold storage.** `access_log` does not carry an `expires_at` hard-delete TTL — rows older than 30 days live in S3, not Postgres. `kici-admin access-log list` merges hot + cold transparently when you pass a `--from` past the warm cutoff; if the row is missing from the merged list too, the chunk is genuinely lost (operator runbook covers `verify-chunk` and `replay-chunk`).
+2. **`accessLogWriter` is not wired into the dashboard / admin handlers.** The handlers accept an optional writer; if the orchestrator was started without one (unusual but possible in test harnesses), reads complete but no row lands.
+3. **DB connectivity problem.** The writer is deliberately best-effort: insert failures are logged at `error` level and swallowed so a broken `access_log` never takes down the dashboard. Grep orchestrator logs for `access_log record failed` — you will see the underlying Postgres error (connection refused, disk full, etc.).
+4. **Row was archived to cold storage.** `access_log` does not carry an `expires_at` hard-delete TTL — rows past the warm window of their action (30 to 365 days) live in S3, not Postgres. `kici-admin access-log list` merges hot + cold transparently when you pass a `--from` past the warm cutoff; if the row is missing from the merged list too, the chunk is genuinely lost (operator runbook covers `verify-chunk` and `replay-chunk`).
 5. **Wrong filter.** The CLI's `--org` must match the customer's `customerId`, not an OIDC sub or an email. `--action` and `--source` are enums — typos silently produce an empty result. Use `--json` without filters to sanity-check that any rows exist at all before narrowing.
 
 ### "The audit row is there but the actor is `system`"

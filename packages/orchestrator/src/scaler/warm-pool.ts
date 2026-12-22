@@ -90,7 +90,7 @@ export interface WarmPoolStats {
 }
 
 /** Deficit-pass and idle-reap interval. */
-const WARM_POOL_TICK_MS = 30_000;
+export const WARM_POOL_TICK_MS = 30_000;
 
 export class WarmPoolManager {
   private readonly callbacks: WarmPoolCallbacks;

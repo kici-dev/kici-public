@@ -13,7 +13,7 @@ The run list is the default page when entering an organization (`/orgs/:customer
 
 Each run is displayed in a table row (desktop) or card (mobile) with:
 
-- **Status** -- colored badge (green = success, red = failed/error/timed out, amber = running/cancelling, yellow = queued/pending/held, gray = cancelled/skipped)
+- **Status** -- colored dot, or a spinner while the run is active, with the status name in a tooltip (green = success, red = failed/error/timed out, amber = running/cancelling, yellow = queued/pending/held, gray = cancelled/skipped)
 - **Source** -- the source that delivered the event, with an icon for its kind. Hover to see the source kind and routing key
 - **Repository** -- the repository the run belongs to (e.g. `owner/repo`)
 - **Workflow** -- the workflow name from your `.kici/workflows/` directory, preceded by an icon for the trigger event. The first line of the commit message shows beneath it. A run that spans several workflows (the shared fixture run a `kici` older than 0.21.0 starts) shows its first workflow and a `+N` badge; hover the badge to see every workflow
@@ -28,7 +28,7 @@ Each run is displayed in a table row (desktop) or card (mobile) with:
 Each row carries the same re-run / cancel actions as the run detail page, so you can retry a run without opening it first. They appear on the desktop table, the mobile card, and the commit-grouped view:
 
 - **Re-run** -- shown on terminal-state runs (success, failed, cancelled, error, timed out) that carry a trigger event or are themselves a re-run. Opens the same confirmation dialog before re-running on the same commit, then navigates to the new run.
-- **Cancel** -- shown on pending, running, cancelling, queued, or held runs. For a running run it sends a graceful cancel; for an already-cancelling run a **Force cancel** action appears to kill it immediately without cleanup.
+- **Cancel** -- shown on pending, running, cancelling, or queued runs. To stop a held run, reject its hold in the [approval queue](./contexts-and-secrets.md#approval-queue). For a running run it sends a graceful cancel; for an already-cancelling run a **Force cancel** action appears to kill it immediately without cleanup.
 
 Activating a row action never navigates to the run — it runs in place and (for re-run) opens the confirmation dialog.
 
@@ -56,7 +56,7 @@ Sorting is server-side -- the API returns results in the requested order.
 
 ### Column visibility
 
-A gear icon button (labeled "Toggle columns") next to the filter bar opens a menu of toggleable columns. Uncheck a column to hide it from the table. Column visibility preferences are saved per organization in `localStorage`.
+A columns icon button (labeled "Toggle columns") next to the filter bar opens a menu of toggleable columns. Uncheck a column to hide it from the table. Column visibility preferences are saved per organization in `localStorage`.
 
 ### Commit grouped view
 
@@ -112,8 +112,8 @@ A summary bar above the two panels shows:
 - **Duration** -- total run time
 - **Timestamp** -- relative time since the run started (hover for absolute time)
 - **Re-run button** -- available for terminal-state runs (success, failed, cancelled, error, timed out) that carry a trigger event or are themselves a re-run. Opens a confirmation dialog before re-running on the same commit. After confirmation, navigates to the new run. If the orchestrator does not confirm the start in time, the dialog says so. The run can still start, so check the run list before you re-run again. If you re-run again within 30 minutes, the dashboard opens the run that your first request started and shows "This re-run was already started". No second run starts.
-- **Cancel button** -- available for pending, running, cancelling, queued, or held runs. For running runs, sends a graceful cancel; for already-cancelling runs, a "Force cancel" button appears to immediately kill without cleanup.
-- **Lineage badge** -- if the run is a re-run, a badge shows the parent/child relationship with a link to the original run.
+- **Cancel button** -- available for pending, running, cancelling, or queued runs. To stop a held run, reject its hold in the [approval queue](./contexts-and-secrets.md#approval-queue). For running runs, sends a graceful cancel; for already-cancelling runs, a "Force cancel" button appears to immediately kill without cleanup.
+- **Lineage badge** -- if the run is a re-run, a badge shows the parent/child relationship with a link to the original run. An original run that has re-runs shows a badge for them, with a menu that links to every re-run.
 
 ### Job tree
 
@@ -171,12 +171,12 @@ Metadata is a tab only on mobile. On medium desktop (< 1200px) it opens in a dra
 
 The metadata panel shows detailed information organized into sections:
 
-- **Run metadata** -- run ID, status, trigger event, branch, commit SHA (linked to provider), workflow name (linked to source file on provider), duration, and timestamps. The **Triggered by** line carries an **agent badge** (with the agent's label) when the run was triggered or cancelled through an agent credential — an agent PAT or an agent org key — so an agent-driven run is obvious from its detail page
+- **Run metadata** -- run ID, status, trigger event, branch, commit SHA (linked to provider), workflow name (linked to source file on provider), duration, and timestamps. The **Triggered by** line carries an **agent badge** (with the agent's label) when the run was triggered through an agent credential — an agent PAT or an agent org key — so an agent-driven run is obvious from its detail page. A cancelled run shows a separate **Cancelled by** line, with the same badge when an agent credential cancelled it
 - **Job metadata** -- job name, status, agent ID, matrix values (if present), duration. A skipped job also shows its **Skip reason**, for example `rule 'push to main' returned false` or `upstream_unmet: build (failed)`
-- **Step metadata** -- step name, step index, status, duration
+- **Step metadata** -- step name, status, start and end times, duration, exit code, and error
 - **Trust context** (any run that carries a trust tier, including cron and event-triggered runs) -- shows the contributor when the run has one, the trust tier (trusted, known, or unknown), and the lock file (head or base branch)
 
-A run whose recorded tier is anything other than `trusted` also shows a **Reduced privilege** banner at the top of the page. It names each reduction the orchestrator applied. Install and registry secrets were withheld, and the build cache was isolated to that run. A run that read the base branch's definitions gets a third line, saying workflow changes on the ref did not take effect. Without the banner the difference is invisible: the build fails on a missing private dependency with nothing on the page explaining why.
+A run whose recorded tier is anything other than `trusted` also shows a **Reduced privilege** banner at the top of the page. It names each reduction the orchestrator applied. Install and registry secrets were withheld, container-registry credentials were withheld, and the build cache was isolated to that run. Without those credentials, a private base image fails to pull. A run that read the base branch's definitions gets an extra line, saying workflow changes on the ref did not take effect. Without the banner the difference is invisible: the build fails on a missing private dependency with nothing on the page explaining why.
 
 Provider-specific links (e.g., GitHub commit URL, branch URL, PR link, workflow source file link) are automatically generated based on the repository context. A run from a GitHub Enterprise Server source links to that server, not to github.com. The workflow name in the metadata panel is a clickable link to the `.kici/workflows/<name>.ts` source file on the provider (e.g. GitHub blob view).
 

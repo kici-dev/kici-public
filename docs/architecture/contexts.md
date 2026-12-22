@@ -330,7 +330,7 @@ job hold (awaiting approval / timer):
 
 A failed held job is a failed job like any other: the jobs that need it are skipped, and the run finalizes as `failed` when its last job ends.
 
-A workflow-scoped hold (the install gate, the org trust policy's PR-wide hold, a workflow-level `requireApproval`) holds the whole run at the `held` status, a non-terminal member of `ExecutionRunStatus`:
+A workflow-level `requireApproval` holds each root job of the run, and the run status does not change ([Approval gates](approvals.md#hold-lifecycle-and-resume)). The install gate and the org trust policy's PR-wide hold put the whole run at the `held` status, a non-terminal member of `ExecutionRunStatus`:
 
 ```
 held -> pending -> running -> success

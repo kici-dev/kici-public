@@ -207,6 +207,9 @@ export const METRIC_LABEL_POLICY: Partial<
       values: ['invalid_config', 'bundle_build', 'registration', 'no_secret_resolver'],
     },
   },
+  kici_orch_generic_source_changes_applied_total: {
+    action: { values: ['upsert', 'remove'] },
+  },
   kici_orch_trust_match_refused_no_id_total: {
     reason: { values: ['event_missing', 'link_missing', 'id_mismatch'] },
   },

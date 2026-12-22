@@ -7,6 +7,7 @@ import {
   type FleetHostEntry,
   FleetHostWriteRefusal,
   type HostInventoryEntry,
+  InventoryLifecycleClass,
   type InventorySelector,
   type LabelMatcher,
   matcherSatisfiedBy,
@@ -172,9 +173,6 @@ export enum HostStatus {
   stale = 'stale',
 }
 
-/** The lifecycle class snapshot from the auth token's `agent_type`. */
-export type LifecycleClass = 'static' | 'ephemeral';
-
 /**
  * A roster host that matched a `runsOnAll` predicate. In the host-fanout
  * resolver, `ready` hosts become pinned children, `unreachable` static hosts
@@ -189,7 +187,7 @@ export interface MatchedHost {
    * operator's case, and this is the only place it would otherwise reach a matcher.
    */
   labels: CanonicalLabel[];
-  lifecycleClass: LifecycleClass;
+  lifecycleClass: InventoryLifecycleClass;
   /** Which orchestrator holds the live WS (null = disconnected). For the cross-cluster pin. */
   connectedInstanceId: string | null;
   status: HostStatus;
@@ -202,7 +200,8 @@ export interface MatchedHost {
 export interface UpsertHostInput {
   agentId: string;
   tokenId: string | null;
-  lifecycleClass: LifecycleClass;
+  /** The snapshot of the auth token's `agent_type`, stored in `lifecycle_class`. */
+  lifecycleClass: InventoryLifecycleClass;
   /**
    * True when an auto-scaler spawned this agent, so `runsOnAll` fan-out skips
    * it. From the scaler manager's registration lookup, never `lifecycleClass`
@@ -239,7 +238,7 @@ export interface HostStatusRow {
 export function deriveHostStatus(row: HostStatusRow, nowMs: number, graceMs: number): HostStatus {
   const ageMs = nowMs - new Date(row.last_seen).getTime();
   if (row.connected_instance_id !== null && ageMs <= graceMs) return HostStatus.ready;
-  if (row.lifecycle_class === 'ephemeral') return HostStatus.stale;
+  if (row.lifecycle_class === InventoryLifecycleClass.enum.ephemeral) return HostStatus.stale;
   return HostStatus.unreachable;
 }
 
@@ -377,7 +376,7 @@ export class HostRosterStore {
       .values({
         agent_id: input.agentId,
         token_id: null,
-        lifecycle_class: 'static',
+        lifecycle_class: InventoryLifecycleClass.enum.static,
         labels: JSON.stringify(input.labels ?? []),
         hostname: canonicalizeHostname(input.hostname),
         connected_instance_id: null,
@@ -417,7 +416,7 @@ export class HostRosterStore {
       .values({
         agent_id: input.agentId,
         token_id: null,
-        lifecycle_class: 'static',
+        lifecycle_class: InventoryLifecycleClass.enum.static,
         labels: labelsJson,
         hostname: hostnameBind,
         connected_instance_id: null,
@@ -598,7 +597,7 @@ export class HostRosterStore {
         // when `host === agentId` — folding here would defeat that guard.
         host: canonicalizeHostname(row.hostname) ?? row.agent_id,
         labels,
-        lifecycleClass: row.lifecycle_class as LifecycleClass,
+        lifecycleClass: row.lifecycle_class as InventoryLifecycleClass,
         connectedInstanceId: row.connected_instance_id,
         status: deriveHostStatus(row, now, graceMs),
         platform: row.platform,
@@ -625,7 +624,7 @@ export class HostRosterStore {
       hostname: canonicalizeHostname(row.hostname),
       platform: row.platform,
       arch: row.arch,
-      lifecycleClass: row.lifecycle_class as LifecycleClass,
+      lifecycleClass: row.lifecycle_class as InventoryLifecycleClass,
       status: deriveHostStatus(row, Date.now(), graceMs),
       lastSeen: new Date(row.last_seen).toISOString(),
     };
@@ -693,7 +692,7 @@ export class HostRosterStore {
     const rows = await this.db
       .selectFrom('host_roster')
       .selectAll()
-      .where('lifecycle_class', '=', 'static')
+      .where('lifecycle_class', '=', InventoryLifecycleClass.enum.static)
       .where('identity_source', '!=', HostIdentitySource.platform)
       .execute();
     const now = Date.now();
@@ -726,7 +725,7 @@ export class HostRosterStore {
   async reapEphemeralPastTtl(ttlMs: number): Promise<number> {
     const res = await this.db
       .deleteFrom('host_roster')
-      .where('lifecycle_class', '=', 'ephemeral')
+      .where('lifecycle_class', '=', InventoryLifecycleClass.enum.ephemeral)
       .where('last_seen', '<', sql<Date>`now() - (${ttlMs}::text || ' milliseconds')::interval`)
       .executeTakeFirst();
     return Number(res.numDeletedRows ?? 0n);

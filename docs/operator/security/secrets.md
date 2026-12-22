@@ -449,7 +449,7 @@ No additional configuration needed beyond `KICI_SECRET_KEY`. Secrets are encrypt
 
 ### Vault backend
 
-Vault is registered as a named backend with `kici-admin backend add` (see [Backend registration](#backend-registration)). Secrets stored with the Vault backend delegate encryption and storage to HashiCorp Vault's KV v2 engine. The `backend_type` field on each secret row determines which backend handles it.
+Vault is registered as a named backend with `kici-admin backend add` (see [Backend registration](#backend-registration)). Secrets stored with the Vault backend delegate encryption and storage to HashiCorp Vault's KV v2 engine. The `<backend>:` qualifier of a scope selects the backend that handles it, and an unqualified scope goes to the default `pg` backend.
 
 **AppRole setup** (recommended for production):
 
@@ -588,10 +588,10 @@ Registered secret backends (external Vault/OpenBao instances) store their connec
 
 If a backend config was left encrypted under an older key — for example, a deployment that rotated before backend configs were part of the sweep — the orchestrator **self-heals** it at boot: while `KICI_SECRET_KEY_OLD` (or `KICI_SECRET_KEY_FILE_OLD`) is still configured, any backend row that decrypts only under the old key is transparently re-encrypted under the current key during startup and logged as `secret backend config was sealed under the old master key — re-encrypted under the current key (self-heal)`.
 
-If a backend config can be decrypted by **neither** the current nor the old key, the orchestrator refuses to start and names the offending backend. Failing loud is deliberate: silently dropping a secret backend would let workflows run with missing secrets. Recover in this order:
+If **neither** the current nor the old key decrypts a backend config, the orchestrator logs an error that names the backend. Each job that binds the backend fails with the recovery steps below. The orchestrator starts, and the jobs that bind only other backends run. The orchestrator never drops the backend silently, because a workflow that runs with missing secrets is worse than a failed job. Recover in this order:
 
 1. **Restore the previous key.** Set `KICI_SECRET_KEY_OLD` to the key the backend was last sealed under and restart — the self-heal re-encrypts it under the current key automatically. This is the correct fix and preserves the config.
-2. **Last resort — purge and re-add.** If the previous key is genuinely lost, `kici-admin backend purge-stale` deletes the stranded config so the backend can be re-registered from scratch. This discards the stored config, so use it only when self-heal is impossible.
+2. **Last resort — purge and re-add.** If the previous key is genuinely lost, `kici-admin backend purge-stale` deletes the stranded config so the backend can be re-registered from scratch. This discards the stored config, so use it only when self-heal is impossible. The command reads the master keys as the orchestrator reads them, from the shell or from the orchestrator env file that `--env-file` names. It deletes only the backends that neither key decrypts, and keeps every other backend. Run it with `--dry-run` first to list the backends it deletes.
 
 #### Stranded by an older rotation
 
@@ -701,6 +701,12 @@ curl -X POST $KICI_ADMIN_URL/api/v1/admin/backends/test \
 curl -X DELETE $KICI_ADMIN_URL/api/v1/admin/backends/openbao-prod \
   -H "Authorization: Bearer $KICI_ADMIN_TOKEN"
 ```
+
+A change to the registered backends applies to job secret resolution without an orchestrator restart. Each job that resolves secrets reads the backend list from the database. In a cluster, each orchestrator reads the same list. So the next job uses a backend that you added, and no job uses a backend that you removed.
+
+The admin API refuses a backend config that the orchestrator cannot use, with HTTP 400. A vault config needs an `http://` or `https://` `vaultUrl`. It also needs `roleId` and `secretId` for AppRole auth, or `token` for token auth.
+
+A registered backend that the orchestrator cannot use fails only the jobs that bind it. This applies to a config that does not decrypt under the configured master keys, and to a config that is not valid for its backend type. The orchestrator logs `secret backend is unavailable — jobs that bind it fail until it is fixed` with the backend name. The jobs that bind only other backends resolve their secrets.
 
 ### Scope namespacing
 
@@ -820,26 +826,29 @@ External backends (Vault/OpenBao) are auto-discovered -- the orchestrator lists 
 
 Sync behavior:
 
-- **Periodic sync:** Runs at a configurable interval per backend (default: 5 minutes)
+- **Periodic sync:** Runs at a configurable interval per backend (default: 5 minutes). The orchestrator starts these timers at boot, so a backend that you add at runtime syncs periodically only after a restart. Manual sync works at once.
 - **Manual sync:** Use `kici-admin backend sync` or the dashboard "Sync now" button
-- **Scope filter:** Each backend registration includes optional glob patterns to limit which scopes are imported (default: `**` imports all)
+- **Scope filter:** Each backend registration takes one optional glob pattern, matched against `<orgId>/<scope>` (default: `**`, every scope). The filter limits the scope count that a sync records. It does not hide a scope from the scope list, and it does not stop a job from resolving one.
 
 ### Health monitoring
 
 Backend health is visible on the dashboard infrastructure page:
 
-- **Green:** Backend reachable, auth valid, last sync successful
-- **Yellow:** Backend reachable but last sync had warnings
-- **Red:** Backend unreachable or auth failed
+- **Green:** The backend answers. For Vault, the server is also initialized and unsealed.
+- **Yellow:** The Vault server answers, but it is sealed.
+- **Red:** The probe failed, timed out after 5 seconds, or got an unexpected status.
+- **Gray:** No probe result yet.
 
-Each backend card shows: name, type, health status, masked connection URL, auth method, sync interval, scope count, last sync time, error log, and latency stats.
+The probe runs at startup and every 60 seconds. It does not check the backend credentials or the last sync.
 
-At startup, the orchestrator validates connectivity to all registered backends -- it warns on unreachable backends but does not block startup. If a backend is unreachable at job dispatch time, the job fails with a clear error message identifying the unavailable backend.
+Each backend card shows: name, type, health status, sync interval, last sync time, scope count, and last error.
+
+At startup, the orchestrator validates connectivity to all registered backends -- it warns on unreachable backends but does not block startup. If a backend is unreachable at job dispatch time, a job fails when one of its bindings can depend on that backend and no healthy backend supplies a match. The error message names the unavailable backend.
 
 ### Troubleshooting: multi-backend
 
 **Backend unreachable at dispatch:**
-When an external backend is unreachable at job dispatch time, the job fails with an error identifying the backend. Check:
+A job whose bindings depend on an unreachable external backend fails with an error that names the backend. Check:
 
 - Backend container/service is running
 - Network connectivity from orchestrator to backend URL
@@ -848,13 +857,9 @@ When an external backend is unreachable at job dispatch time, the job fails with
 **Scopes not discovered:**
 If expected scopes don't appear after sync:
 
-- Verify the scope filter patterns match the desired paths
 - Check that secrets exist at the expected mount/base path
 - Run manual sync: `kici-admin backend sync <backend>`
 - Check orchestrator logs for sync errors
-
-**Data migration:**
-When upgrading to multi-backend support, existing PG scopes are automatically prefixed with `pg:` during the database migration. Context bindings are also updated. No manual intervention required.
 
 ## Troubleshooting
 

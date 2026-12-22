@@ -36,7 +36,7 @@ interface CacheSpec {
 Add a `cache` field to a job or a step. It accepts one `CacheSpec` or an array of them. The runtime restores every spec before the job/step runs (surfaced as a `cache:restore` pseudo-step) and saves every spec after it completes successfully (surfaced as a `cache:save` pseudo-step):
 
 ```typescript
-import { job } from '@kici-dev/sdk';
+import { job, step } from '@kici-dev/sdk';
 
 job('build', {
   runsOn: 'linux-x64',

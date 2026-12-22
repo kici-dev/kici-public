@@ -1,5 +1,6 @@
 /**
- * `kici-admin secret set` and `secret verify` with `--database-url` (or `KICI_DATABASE_URL`).
+ * `kici-admin secret set` and `secret verify` with `--database-url` (or `KICI_DATABASE_URL`),
+ * and `kici-admin backend purge-stale`.
  *
  * A direct write encrypts the value the way the orchestrator encrypts it (AES-256-GCM under
  * the master key, AAD `orgId:scope:key`, the store's key version) through the orchestrator's
@@ -18,6 +19,7 @@ import { ConfigScope, loadConfig } from '../../../config.js';
 import { createDb } from '../../../db/client.js';
 import type { Database } from '../../../db/types.js';
 import { AuditLogger } from '../../../secrets/audit-logger.js';
+import { BackendRegistry } from '../../../secrets/backend-registry.js';
 import { resolveMasterKeys, type ResolvedMasterKeys } from '../../../secrets/config.js';
 import {
   PgSecretStore,
@@ -88,21 +90,30 @@ function requireMasterKeys(settings: DirectSecretSettings): ResolvedMasterKeys {
   );
 }
 
+async function withDb<T>(
+  databaseUrl: string,
+  fn: (db: Kysely<Database>) => Promise<T>,
+): Promise<T> {
+  const pool = createPool(databaseUrl);
+  const db = createDb(pool);
+  try {
+    return await fn(db);
+  } finally {
+    await db.destroy();
+    await pool.end().catch(() => {});
+  }
+}
+
 async function withStore<T>(
   databaseUrl: string,
   masterKeys: ResolvedMasterKeys,
   fn: (store: PgSecretStore, db: Kysely<Database>, auditLogger: AuditLogger) => Promise<T>,
 ): Promise<T> {
-  const pool = createPool(databaseUrl);
-  const db = createDb(pool);
-  try {
+  return withDb(databaseUrl, async (db) => {
     const auditLogger = new AuditLogger(db);
     const store = await PgSecretStore.create(db, masterKeys.current, auditLogger, masterKeys.old);
-    return await fn(store, db, auditLogger);
-  } finally {
-    await db.destroy();
-    await pool.end().catch(() => {});
-  }
+    return fn(store, db, auditLogger);
+  });
 }
 
 /** What a direct write learned about the master key. */
@@ -181,4 +192,37 @@ export async function verifySecretsDirect(
   settings: DirectSecretSettings,
 ): Promise<SecretLocation[]> {
   return withStore(databaseUrl, requireMasterKeys(settings), (store) => store.findUndecryptable());
+}
+
+/** The secret backends `backend purge-stale` judged, by name. */
+export interface PurgeStaleBackendsResult {
+  /** The backends whose config no master key decrypts: deleted, or listed only in a dry run. */
+  stale: string[];
+  kept: string[];
+}
+
+/**
+ * Delete every secret backend whose config neither the current nor the old master key
+ * decrypts, through the orchestrator's own `BackendRegistry`.
+ * @throws When no master key is configured.
+ */
+export async function purgeStaleBackendsDirect(
+  databaseUrl: string,
+  settings: DirectSecretSettings,
+  opts: { dryRun: boolean },
+): Promise<PurgeStaleBackendsResult> {
+  // fails-when: with no key, every encrypted config reads as undecryptable, so a healthy
+  //   backend is deleted
+  if (!settings.masterKeys) {
+    throw new Error(
+      'backend purge-stale needs the orchestrator master key to tell a stale backend from a ' +
+        'healthy one: set KICI_SECRET_KEY or KICI_SECRET_KEY_FILE (and KICI_SECRET_KEY_OLD or ' +
+        'KICI_SECRET_KEY_FILE_OLD during a rotation), or pass the orchestrator env file with ' +
+        '--env-file.',
+    );
+  }
+  const { current, old } = settings.masterKeys;
+  return withDb(databaseUrl, (db) =>
+    new BackendRegistry(db, current, undefined, old).purgeUndecryptable(opts),
+  );
 }

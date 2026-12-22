@@ -3,7 +3,7 @@ title: Licensing FAQ
 description: What you can and can't do with KiCI source code
 ---
 
-KiCI is split across two OSS licenses plus three always-private packages. This page walks through what each license means for the people most likely to read it: workflow authors, self-hosters, and anyone thinking about forking or reselling KiCI.
+KiCI is split across two OSS licenses, plus private packages that are never published. This page walks through what each license means for the people most likely to read it: workflow authors, self-hosters, and anyone thinking about forking or reselling KiCI.
 
 Authoritative terms live in `/LICENSE` (Apache-2.0) and each package's own `LICENSE` file. The full per-package matrix is in [`LICENSES.md`](https://github.com/kici-dev/kici-public/blob/main/LICENSES.md) at the repo root. This page is the plain-English cheat sheet, not a legal document.
 

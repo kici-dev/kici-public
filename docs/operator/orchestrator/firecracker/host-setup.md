@@ -373,7 +373,7 @@ Firecracker also publishes pre-built kernels for both architectures on their
 
 ## Step 7: Build the agent rootfs
 
-Each VM boots from a copy of an ext4 rootfs image that holds a minimal Debian system, Node.js and the bundled KiCI agent. The build script bundles the agent from your checkout of the source repository, so install and build the workspace first. This needs Node.js 24.5.0 or later and pnpm 11 on your `PATH`: the repository's `.mise.toml` pins both, and on Node.js 24 `corepack enable` provides the pinned pnpm. `sudo env PATH="$PATH"` passes your `PATH` to root, so root runs the same Node.js and pnpm. As the administrator, from the root of the checkout:
+Each VM boots from a shared, read-only ext4 rootfs image that holds a minimal Debian system, Node.js and the bundled KiCI agent. The build script bundles the agent from your checkout of the source repository, so install and build the workspace first. This needs Node.js 24.5.0 or later and pnpm 11 on your `PATH`: the repository's `.mise.toml` pins both, and on Node.js 24 `corepack enable` provides the pinned pnpm. `sudo env PATH="$PATH"` passes your `PATH` to root, so root runs the same Node.js and pnpm. As the administrator, from the root of the checkout:
 
 ```bash
 sudo env PATH="$PATH" pnpm install --frozen-lockfile
@@ -434,7 +434,7 @@ be repaired while VMs are running:
 
 - **`forward`** is the hooked chain. It carries one rule per running VM,
   inserted at the head, and ends in a single `jump baseline`.
-- **`baseline`** is a plain chain with no hook, holding the six host rules
+- **`baseline`** is a plain chain with no hook, holding the host rules
   above. Nothing but the provisioner writes to it.
 
 Provisioning is therefore **idempotent and non-destructive**: it flushes and
@@ -457,8 +457,9 @@ jump, a label set's `networkPolicy` decides a packet before the host baseline
 does.
 
 Every VM's TAP is additionally enslaved with `isolated on`, so VMs can reach
-the gateway but not each other. The orchestrator refuses to start when the host
-kernel rejects the flag, rather than running VMs that can see one another.
+the gateway but not each other. When the host kernel rejects the flag, the
+orchestrator still starts, but every VM spawn on that host fails. So it never
+runs VMs that can see one another.
 
 ### Persistence across reboots
 
@@ -557,9 +558,9 @@ For bare-metal deployments, use systemd's `AmbientCapabilities` to grant capabil
 # /etc/systemd/system/kici-orchestrator.service
 [Unit]
 Description=KiCI orchestrator with Firecracker scaler
-After=network-online.target kici-firecracker-network.service
+After=network-online.target kici-fc-net-kici-br0.service
 Wants=network-online.target
-Requires=kici-firecracker-network.service
+Requires=kici-fc-net-kici-br0.service
 
 [Service]
 Type=simple
@@ -592,6 +593,8 @@ NoNewPrivileges=false
 [Install]
 WantedBy=multi-user.target
 ```
+
+`kici-fc-net-kici-br0.service` is the unit that [`provision --persist`](#persistence-across-reboots) installs for the bridge `kici-br0`. If you did not use `--persist`, remove it from `After=` and delete the `Requires=` line: systemd does not start a service whose required unit is missing.
 
 `CAP_KILL` lets the orchestrator stop a VM: the jailer runs each VM's firecracker process as the jailer user, and without `CAP_KILL` the kernel refuses the orchestrator's signal to it.
 
@@ -699,7 +702,7 @@ The orchestrator allocates IP addresses from the configured CIDR range (default:
 
 ### DB-backed allocation
 
-IP allocations are stored in PostgreSQL (`ip_allocations` table):
+A coordinator stores its IP allocations in PostgreSQL (`ip_allocations` table). A worker has no database, so it keeps them in memory. After a restart a worker starts with none, and its orphan cleanup removes what the last run left.
 
 | Column         | Type        | Description                               |
 | -------------- | ----------- | ----------------------------------------- |
@@ -775,8 +778,8 @@ file /opt/kici/agent-rootfs.ext4
 # Expected: Linux rev 1.0 ext4 filesystem data
 
 # 8. Orchestrator health
-curl -s http://localhost:10143/health
-# Expected: {"status":"ok"}
+curl -s http://localhost:4000/health   # your KICI_PORT; the default is 4000
+# Expected: a JSON body with "status":"ok"
 ```
 
 ## Troubleshooting
@@ -836,11 +839,11 @@ The `Failed to spawn agent` log line also carries these as fields: `command`, `e
 
 ### IP pool exhausted
 
-VM spawn fails with "no available IPs". Either the CIDR range is too small for the number of concurrent VMs, or orphaned allocations remain from crashed VMs. Increase the CIDR range in `scalers.yaml` (e.g., `/23` for 509 usable IPs) and restart the orchestrator to trigger orphan cleanup.
+VM spawn fails with `IP pool exhausted: no available addresses in <first>-<last>`. Either the CIDR range is too small for the number of concurrent VMs, or orphaned allocations remain from crashed VMs. Increase the CIDR range in `scalers.yaml` (e.g., `/23` for 509 usable IPs) and restart the orchestrator to trigger orphan cleanup.
 
 ### Slow VM spawn
 
-Spawn times consistently above 5 seconds usually mean large rootfs images (500 MB+ copy per VM), slow host disk I/O, or too many mount points degrading jailer performance. Keep rootfs images minimal (see the [rootfs build guide](./rootfs.md)), copy the rootfs to tmpfs for faster I/O, keep the mount-point count under 500 (`wc -l /proc/mounts`), and enable warm pools to hide copy latency from job dispatch.
+Spawn times consistently above 5 seconds usually mean that the orchestrator copies the rootfs image for every VM, slow host disk I/O, or too many mount points degrading jailer performance. The orchestrator hard-links the rootfs and the kernel into each chroot when they are on the same filesystem as `chrootBaseDir`, and copies them when they are not. Put the images on the filesystem of `chrootBaseDir` to avoid the copy. Keep rootfs images minimal (see the [rootfs build guide](./rootfs.md)), keep the mount-point count under 500 (`wc -l /proc/mounts`), and enable warm pools to hide copy latency from job dispatch.
 
 **A slow disk under heavy writes.** Other processes can write a lot of data to the disk under the chroot base directory. The kernel then lets that data wait in memory (the dirty page cache), up to a limit. At the limit, the kernel slows down every process that writes to the disk, including the jailer. The jailer copies the firecracker binary into each VM's chroot. On a slow disk, such as a USB flash drive, that copy alone can take several seconds. Two settings help:
 
@@ -903,6 +906,8 @@ On every startup, and again on a 15-minute timer while it runs, the Firecracker 
 2. **Chroot directories without DB records** — directory removed. The `.overlay-templates` directory is not a chroot and is kept.
 3. **Host TAP interfaces without DB allocations** — any interface matching `kici-[0-9a-f]{8}` that is not the scaler's bridge (`bridgeName`) and is not associated with a live DB allocation is deleted.
 
+4. **nftables rules without a live VM** — the per-VM isolation rules of an address that this scaler allocated and no live VM uses are deleted. Each spawn also removes old rules for its address first, so a new VM never inherits them.
+
 Pass 3 matters because NetworkManager polls every link on the host, so a handful of leaked TAPs from a SIGKILLed orchestrator can peg a CPU. The periodic timer exists because long-lived orchestrators (weeks of uptime is normal) would otherwise accumulate leaked TAPs — for example from a test worker SIGKILLed mid-destroy — until the next restart. The per-VM pattern is narrow (`kici-<8-hex>`), so the default bridge `kici-br0` and operator-named interfaces like `kici-br1` or `kici-debug` are never deleted. The sweep also never deletes the scaler's own bridge, even when `bridgeName` has the per-VM shape. Do not give any other permanent interface a `kici-<8-hex>` name: the sweep deletes it.
 
 The sweep never stops a live VM. To stop a VM that runs but that the orchestrator does not track, use `kici-admin scaler orphans --stop` (see [A live VM the orchestrator does not track](#a-live-vm-the-orchestrator-does-not-track)).
@@ -914,7 +919,7 @@ The sweep never stops a live VM. To stop a VM that runs but that the orchestrato
 The Firecracker jailer provides multiple layers of isolation:
 
 - **chroot:** the VM process sees only its own directory tree — no access to the host filesystem.
-- **cgroups:** CPU and memory limits enforced by the kernel; VMs cannot consume host resources beyond their allocation.
+- **VM size:** the hypervisor gives each VM a fixed vCPU count and memory size. The orchestrator sets no per-VM cgroup limit.
 - **seccomp:** system-call filtering — only the syscalls Firecracker needs are allowed.
 - **uid/gid:** the Firecracker process runs as an unprivileged user (10000), so even a VM escape has limited privileges.
 - **New PID namespace:** the VM process is isolated in its own PID namespace.
@@ -922,7 +927,7 @@ The Firecracker jailer provides multiple layers of isolation:
 ### Host hardening and capability minimization
 
 - **Network isolation:** VMs are blocked from RFC1918 ranges and cloud metadata services (169.254.0.0/16) by default. Per-label-set network policies can further restrict or allow specific CIDR ranges.
-- **Filesystem isolation:** each VM runs in a jailer chroot with its own rootfs copy; the overlay drive provides a writable layer without modifying the base rootfs.
+- **Filesystem isolation:** each VM runs in a jailer chroot and mounts the shared rootfs read-only; its own overlay drive provides the writable layer.
 - **Capability minimization:** use container capabilities (Option A) or systemd ambient capabilities (Option B) rather than running as root, and grant only the specific capabilities listed in Step 10.
 - **Jailer user separation:** the jailer user (UID 10000) has no login shell and cannot be used for interactive access.
 
@@ -930,14 +935,14 @@ For production deployments, follow the [Firecracker production host setup guide]
 
 ### Comparison with container isolation
 
-| Property                    | Container                  | Firecracker                      |
-| --------------------------- | -------------------------- | -------------------------------- |
-| Kernel                      | Shared with host           | Dedicated per VM                 |
-| Escape difficulty           | Container escape possible  | Hardware-level isolation (KVM)   |
-| Syscall filtering           | Optional seccomp           | Mandatory seccomp + KVM boundary |
-| Resource enforcement        | cgroups (kernel)           | cgroups + hypervisor             |
-| Filesystem isolation        | Overlay FS (shared layers) | Full rootfs copy (no sharing)    |
-| Suitable for untrusted code | With restrictions          | Yes                              |
+| Property                    | Container                  | Firecracker                          |
+| --------------------------- | -------------------------- | ------------------------------------ |
+| Kernel                      | Shared with host           | Dedicated per VM                     |
+| Escape difficulty           | Container escape possible  | Hardware-level isolation (KVM)       |
+| Syscall filtering           | Optional seccomp           | Mandatory seccomp + KVM boundary     |
+| Resource enforcement        | cgroups (kernel)           | Hypervisor (fixed VM size)           |
+| Filesystem isolation        | Overlay FS (shared layers) | Read-only rootfs + own overlay drive |
+| Suitable for untrusted code | With restrictions          | Yes                                  |
 
 ## See also
 

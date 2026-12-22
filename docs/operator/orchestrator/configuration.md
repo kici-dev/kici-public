@@ -443,14 +443,15 @@ This is deliberate. A provider abandons a delivery attempt in seconds — GitHub
 
 What the response can and cannot tell you:
 
-| Response                                | Meaning                                                                                             |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `202 {accepted, deliveryId}`            | Accepted and durably queued. The pipeline will run.                                                 |
-| `200 {accepted, deliveryId, duplicate}` | A delivery with this id is already known; nothing new was queued.                                   |
-| `200 {accepted, duplicate}`             | A generic source already saw this idempotency key; nothing new was queued.                          |
-| `429 {rejected}` + `Retry-After`        | Shed by admission control, by the queue at its cap, or by a generic source's rate limit. Redeliver. |
-| `4xx`                                   | Rejected before queueing: unknown source, bad signature, oversized body, malformed headers.         |
-| `5xx`                                   | The orchestrator failed **before** queueing the delivery. A pipeline failure never appears here.    |
+| Response                                | Meaning                                                                                                  |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `202 {accepted, deliveryId}`            | Accepted and durably queued. The pipeline will run.                                                      |
+| `200 {accepted, deliveryId, duplicate}` | A delivery with this id is already known; nothing new was queued.                                        |
+| `200 {accepted, duplicate}`             | A generic source already saw this idempotency key; nothing new was queued.                               |
+| `200 {accepted, status, reason}`        | A generic source's allowed-events list excludes this event (`status` is `filtered`); nothing was queued. |
+| `429 {rejected}` + `Retry-After`        | Shed by admission control, by the queue at its cap, or by a generic source's rate limit. Redeliver.      |
+| `4xx`                                   | Rejected before queueing: unknown source, bad signature, oversized body, malformed headers.              |
+| `5xx`                                   | The orchestrator failed **before** queueing the delivery. A pipeline failure never appears here.         |
 
 **Where a pipeline outcome shows up instead.** Everything the pipeline decides — no workflow matched, a workflow refused by policy, a dispatch error, an unhandled failure — lands in the places you would look anyway, and never in the HTTP response:
 
@@ -691,7 +692,7 @@ KICI_DATABASE_URL=postgresql://kici:s3cur3pa55w0rd@postgres:5432/kici
 KICI_PORT=4000
 KICI_LOG_LEVEL=info
 KICI_PLATFORM_URL=wss://api.kici.dev/ws
-KICI_PLATFORM_TOKEN=kici_abc123def456
+KICI_PLATFORM_TOKEN=kici_ok_...
 KICI_SECRET_KEY=<64-char-hex-master-key>
 KICI_BOOTSTRAP_ADMIN_TOKEN=<admin-token>
 ```
@@ -737,7 +738,7 @@ KICI_MODE=hybrid
 KICI_DATABASE_URL=postgresql://kici:s3cur3pa55w0rd@postgres:5432/kici
 KICI_PORT=4000
 KICI_PLATFORM_URL=wss://api.kici.dev/ws
-KICI_PLATFORM_TOKEN=kici_abc123def456
+KICI_PLATFORM_TOKEN=kici_ok_...
 KICI_STORAGE_TYPE=s3
 KICI_STORAGE_BUCKET=kici-cache
 ```

@@ -93,7 +93,7 @@ describe('SecretResolver', () => {
     }
     return new SecretResolver({
       bindingStore: bindingStore as any,
-      backendStores,
+      loadBackendStores: async () => backendStores,
       auditLogger,
       logger,
     });

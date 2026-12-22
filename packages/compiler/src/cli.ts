@@ -6,7 +6,7 @@ import { realpathSync } from 'node:fs';
 import { Command, Argument, CommanderError } from 'commander';
 import pc from 'picocolors';
 import { makeCliStdioBlocking } from '@kici-dev/core';
-import { shouldSuppressBanner } from './cli-banner.js';
+import { printsResultToStdout, shouldSuppressBanner } from './cli-banner.js';
 import { guardUnsettledExit } from './cli-unsettled-guard.js';
 import { ClientNewerThanPlatformError } from './remote/client-newer-error.js';
 
@@ -116,15 +116,18 @@ export function buildProgram(): Command {
     'Event to generate fixture for (e.g., pr:open, push, schedule, lifecycle:workflow_complete)',
   );
 
-  program
-    .command('fixture')
-    .addArgument(fixtureEventArg)
-    .description('Generate fixture template for event type')
-    .option('--output <path>', 'Write to file instead of stdout')
-    .action(async (event, options) => {
-      const { fixtureCommand } = await import('./commands/index.js');
-      await fixtureCommand(event, options);
-    });
+  printsResultToStdout(
+    program
+      .command('fixture')
+      .addArgument(fixtureEventArg)
+      .description('Generate fixture template for event type')
+      .option('--output <path>', 'Write to file instead of stdout')
+      .action(async (event, options) => {
+        const { fixtureCommand } = await import('./commands/index.js');
+        await fixtureCommand(event, options);
+      }),
+    'output',
+  );
 
   // --- kici run (local and remote subcommands) ---
 
@@ -1095,17 +1098,20 @@ Environment variables:
       process.exit(success ? 0 : 1);
     });
 
-  docsCommandGroup
-    .command('llm [topic]')
-    .description(
-      'Print KiCI LLM docs bundles. No topic prints the llms.txt index; <topic> prints a task bundle (e.g. sdk, cli, cli-remote, patterns, features, providers, architecture, getting-started); "full" prints the complete bundle.',
-    )
-    .option('--out <path>', 'Write the bundle to a file instead of stdout')
-    .action(async (topic, options) => {
-      const { docsLlmCommand } = await import('./commands/index.js');
-      const success = await docsLlmCommand({ topic, out: options.out });
-      process.exit(success ? 0 : 1);
-    });
+  printsResultToStdout(
+    docsCommandGroup
+      .command('llm [topic]')
+      .description(
+        'Print KiCI LLM docs bundles. No topic prints the llms.txt index; <topic> prints a task bundle (e.g. sdk, cli, cli-remote, patterns, features, providers, architecture, getting-started); "full" prints the complete bundle.',
+      )
+      .option('--out <path>', 'Write the bundle to a file instead of stdout')
+      .action(async (topic, options) => {
+        const { docsLlmCommand } = await import('./commands/index.js');
+        const success = await docsLlmCommand({ topic, out: options.out });
+        process.exit(success ? 0 : 1);
+      }),
+    'out',
+  );
 
   // --- kici feedback (report a docs/behaviour discrepancy) ---
 

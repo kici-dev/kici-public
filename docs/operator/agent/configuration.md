@@ -89,7 +89,7 @@ and the rotated-file logger live in the [environment variable reference](../env-
 
 ## Health and metrics endpoints
 
-The agent exposes three HTTP endpoints on the configured `KICI_PORT`:
+The agent exposes these HTTP endpoints on the configured `KICI_PORT`:
 
 | Endpoint   | Purpose            | Response                                                                                                                                                                                                                           |
 | ---------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -141,7 +141,7 @@ Each agent executes one job at a time. When a job is already running, the agent 
 
 ## Execution profiles
 
-Two agent-launch profiles change how a dispatched job is prepared. Both are set **only** by the operator at agent (or scaler) launch — neither is derivable from a dispatch payload or from workflow code, so a Platform-connected agent can never be pushed onto them.
+These agent-launch profiles change how a dispatched job is prepared. The operator sets them **only** at agent (or scaler) launch. No dispatch payload or workflow code can set them, so a Platform-connected agent can never be pushed onto them.
 
 | Variable           | Default | Effect                                                                                                                                                                                                                                                              |
 | ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -170,7 +170,7 @@ Set `KICI_AGENT_IS_ORCHESTRATOR_HOST=true` when the agent shares a host with the
 
 ## Bring-up payload source
 
-An ops agent holding the `kici:capability:ssh-transport` capability stages a self-contained agent plus vendored Node runtime onto a fresh box during [init-runner bring-up](../orchestrator/host-roster.md#payload-delivery). By default that payload comes from the orchestrator's own object storage. Two variables, read only by the agent performing the bring-up, override that:
+An ops agent holding the `kici:capability:ssh-transport` capability stages a self-contained agent plus vendored Node runtime onto a fresh box during [init-runner bring-up](../orchestrator/host-roster.md#payload-delivery). By default that payload comes from the orchestrator's own object storage. These variables, read only by the agent that performs the bring-up, override that:
 
 | Variable                 | Effect                                                                                                                                                                                                                                          |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -478,7 +478,7 @@ volume. Point it at the image whose version matches this agent.
 An agent an auto-scaler spawns gets this set for you, from the image the pool is
 configured with. Set it yourself on an agent you start by hand.
 
-Two consequences of leaving it unset:
+Leaving it unset has these consequences:
 
 - A `container` job runs on the image's own `node`. That works for an image
   that ships one, and fails for one that does not. The job then fails at once

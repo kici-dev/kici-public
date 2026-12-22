@@ -2,6 +2,7 @@
  * `setSecretDirect` and `verifySecretsDirect` against a real migrated PostgreSQL database:
  * the row a direct write stores is the orchestrator's own ciphertext, which `PgSecretStore`
  * decrypts, and verify lists exactly the rows the master key cannot decrypt.
+ * `purgeStaleBackendsDirect` deletes exactly the backends no master key decrypts.
  */
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,9 +14,11 @@ import { describeWithTestDb } from '@kici-dev/test-support/test-db';
 import { createMigrationProvider } from '../../../db/migration-provider.js';
 import type { Database } from '../../../db/types.js';
 import { AuditLogger } from '../../../secrets/audit-logger.js';
+import { BackendRegistry } from '../../../secrets/backend-registry.js';
 import { PgSecretStore, StoredKeyCheck } from '../../../secrets/pg-secret-store.js';
 import {
   DIRECT_SECRET_ACTOR,
+  purgeStaleBackendsDirect,
   resolveDirectSecretSettings,
   secretEnvFromEnvFile,
   setSecretDirect,
@@ -262,6 +265,82 @@ describeWithTestDb<Database>(
           (s) => s.key,
         ),
       ).toEqual(['PLAIN', 'API_KEY']);
+    });
+  },
+);
+
+describeWithTestDb<Database>(
+  'purgeStaleBackendsDirect',
+  { prefix: 'kici_backend_purge', provider: createMigrationProvider(), timeoutMs: 120_000 },
+  (getDb) => {
+    afterEach(async () => {
+      await sql`DELETE FROM secret_backends WHERE config_encrypted <> ''`.execute(getDb().db);
+    });
+
+    /** Register a vault backend whose config is sealed under `key`. */
+    const addBackend = (name: string, key: string) =>
+      new BackendRegistry(getDb().db, deriveKey(key)).addBackend({
+        name,
+        backendType: 'vault',
+        config: { vaultUrl: 'http://openbao.internal:8200', authMethod: 'token', token: 't' },
+      });
+
+    const backendNames = async () =>
+      (
+        await sql<{ name: string }>`SELECT name FROM secret_backends ORDER BY name`.execute(
+          getDb().db,
+        )
+      ).rows.map((r) => r.name);
+
+    it('deletes only the backend no key decrypts, and keeps the healthy one and pg', async () => {
+      await addBackend('healthy', KEY);
+      await addBackend('stranded', FOREIGN_KEY);
+      // fails-when: the purge deletes every backend with an encrypted config, so `healthy`
+      //   goes too
+      expect(await purgeStaleBackendsDirect(getDb().url, settings(), { dryRun: false })).toEqual({
+        stale: ['stranded'],
+        kept: ['healthy', 'pg'],
+      });
+      // breaks-if-wrong: the default pg backend, with the '' sentinel config, stays registered
+      expect(await backendNames()).toEqual(['healthy', 'pg']);
+    });
+
+    it('keeps a backend sealed under the old key while the old key is configured', async () => {
+      const OLD_KEY = 'e'.repeat(64);
+      await addBackend('old-key', OLD_KEY);
+      // breaks-if-wrong: a backend the orchestrator re-seals at load is not a stale backend
+      expect(
+        await purgeStaleBackendsDirect(
+          getDb().url,
+          settings({ KICI_SECRET_KEY: KEY, KICI_SECRET_KEY_OLD: OLD_KEY }),
+          { dryRun: false },
+        ),
+      ).toEqual({ stale: [], kept: ['old-key', 'pg'] });
+      // fails-when: the old key is not read, so the row reads as healthy under the current key
+      //   alone
+      expect(await purgeStaleBackendsDirect(getDb().url, settings(), { dryRun: false })).toEqual({
+        stale: ['old-key'],
+        kept: ['pg'],
+      });
+    });
+
+    it('lists the stale backend in a dry run, and deletes nothing', async () => {
+      await addBackend('stranded', FOREIGN_KEY);
+      expect(await purgeStaleBackendsDirect(getDb().url, settings(), { dryRun: true })).toEqual({
+        stale: ['stranded'],
+        kept: ['pg'],
+      });
+      // fails-when: the dry run deletes the stale row
+      expect(await backendNames()).toEqual(['pg', 'stranded']);
+    });
+
+    it('refuses with no master key, and deletes nothing', async () => {
+      await addBackend('healthy', KEY);
+      // fails-when: with no key, every encrypted config reads as stale and is deleted
+      await expect(
+        purgeStaleBackendsDirect(getDb().url, settings({}), { dryRun: false }),
+      ).rejects.toThrow(/needs the orchestrator master key/);
+      expect(await backendNames()).toEqual(['healthy', 'pg']);
     });
   },
 );

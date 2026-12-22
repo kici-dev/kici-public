@@ -200,7 +200,7 @@ A downstream that `needs:` a `runsOnAll` job receives a **byHost** envelope inst
 of a flat outputs object — keyed by hostname, with a per-host summary:
 
 ```typescript
-import { isHostJobOutputs } from '@kici-dev/sdk';
+import { isHostJobOutputs, job } from '@kici-dev/sdk';
 
 const kernel = job('kernel', {
   runsOnAll: 'role:web',

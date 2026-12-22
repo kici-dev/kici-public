@@ -33,7 +33,8 @@ Follow [getting started](./getting-started.md) for the full setup. The mapping b
 | `concurrency: group: ...`                                    | `concurrencyGroup: 'production-api'` (static) or a dynamic function                                                      | Set at the job level; a workflow-level concurrency group also exists.                                                                                                     |
 | `jobs.<id>.outputs`                                          | Structured job and step outputs consumed downstream via `needs`; `ctx.setSecretOutput(key, value)` for encrypted outputs | Outputs pass values between jobs; secret outputs are encrypted.                                                                                                           |
 | `- uses: actions/cache@v4`                                   | `cache` field on a job or step (declarative) or `ctx.cache.restore` / `ctx.cache.save` (imperative)                      | A keyed cache, immutable once written, org- and ref-scoped, backed by the orchestrator's object storage.                                                                  |
-| Reusable workflows / composite actions / marketplace `uses:` | `@kici-dev/action-*` building blocks or any npm package you `import`                                                     | Reusable logic is imported as functions, not referenced by `uses:`.                                                                                                       |
+| `actions/upload-artifact` / `actions/download-artifact`      | `ctx.artifacts.upload(name, paths)` / `ctx.artifacts.download(name)`                                                     | A later job of the same run downloads the artifact by name, and the run page lists it. See [artifacts](./sdk/artifacts.md).                                               |
+| Reusable workflows / composite actions / marketplace `uses:` | Functions from any npm package you `import`                                                                              | Reusable logic is imported as functions, not referenced by `uses:`.                                                                                                       |
 
 ### Secrets are explicit
 
@@ -134,9 +135,7 @@ The `nvm use` line is illustrative — KiCI does not install a Node version for 
 
 ## What has no equivalent yet
 
-**File artifacts between jobs.** KiCI has no first-class store for uploading a build directory as a named artifact and downloading it in a later job or from the run UI. It does have structured job and step outputs (and secret outputs) for passing _values_, and a keyed [cache](./sdk/caching.md) for reusing files across runs. For build outputs you need to hand between jobs, use the cache or an external object store.
-
-**A community action marketplace.** GitHub Actions has thousands of third-party marketplace actions addressable by `uses: owner/repo@ref`. KiCI's reusable blocks are the published `@kici-dev/action-*` packages plus any npm package you import — there is no marketplace of community-contributed actions.
+**A community action marketplace.** GitHub Actions has thousands of third-party marketplace actions addressable by `uses: owner/repo@ref`. In KiCI, reusable logic comes from any npm package you import. There is no marketplace of community-contributed actions.
 
 **`uses:`-style step references.** KiCI steps are TypeScript functions, so you call reusable logic as imported library functions rather than referencing a composite or container action. This is a model shift rather than a missing feature, but a drop-in `uses:` translation does not exist.
 

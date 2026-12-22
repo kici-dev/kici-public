@@ -107,7 +107,9 @@ export interface BackendStoreRegistry<S, L> {
  *
  * Never cache the result: a backend's credentials can rotate, and a backend can
  * be added or removed, between operations -- a stale store would write to the
- * wrong place. A registry failure propagates rather than degrading to the
+ * wrong place. `LiveBackendStores` is the one reuse that stays correct: it reads
+ * the registry rows on each call and rebuilds when they changed. A registry
+ * failure propagates rather than degrading to the
  * default store, because a misrouted secret write is worse than a failed one.
  *
  * The default-backend entry is ALWAYS `defaultStore`, overriding whatever the
@@ -133,6 +135,19 @@ export async function loadRoutableStores<S, L>(
   defaultBackendName: string = DEFAULT_BACKEND_NAME,
 ): Promise<Map<string, S>> {
   const stores = registry ? await registry.loadAllStores(auditLogger) : new Map<string, S>();
+  return withDefaultStore(stores, defaultStore, defaultBackendName);
+}
+
+/**
+ * Set the default-backend entry of a registry-built store map to the
+ * configured store. `loadRoutableStores` documents why the registry's own
+ * entry is never kept.
+ */
+export function withDefaultStore<S>(
+  stores: Map<string, S>,
+  defaultStore: S,
+  defaultBackendName: string = DEFAULT_BACKEND_NAME,
+): Map<string, S> {
   stores.set(defaultBackendName, defaultStore);
   return stores;
 }

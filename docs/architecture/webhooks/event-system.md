@@ -132,7 +132,7 @@ The event store (`packages/orchestrator/src/events/event-store.ts`) persists eve
 
 ### TTL-based cleanup
 
-A periodic cleanup timer runs every hour (configurable via `cleanupIntervalMs`, default: 3,600,000ms). It deletes events older than 7 days (configurable via `eventTtlSeconds`, default: 604,800 seconds). The timer uses `.unref()` so it does not prevent process exit.
+Each event gets an `expires_at` when it is stored: the store time plus the event TTL (`eventTtlSeconds`, default: 604,800 seconds, 7 days). The `event_router_event_ttl_seconds` cluster setting overrides the TTL on a live cluster. A periodic cleanup timer runs every hour (configurable via `cleanupIntervalMs`, default: 3,600,000ms) and deletes the events whose `expires_at` has passed. The timer uses `.unref()` so it does not prevent process exit.
 
 ## Circuit breaker
 

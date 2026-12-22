@@ -21,11 +21,11 @@ KiCI uses multiple WebSocket layers: Platform-to-orchestrator, orchestrator-to-a
 
 ### [Webhook delivery flow](./webhooks/webhook-delivery.md)
 
-End-to-end trace of a webhook from the moment GitHub sends it to the point where an agent starts executing. Includes a Mermaid sequence diagram for visual overview and a 12-step numbered walkthrough with source file references. Also documents 10 failure paths with their triggers, outcomes, and recovery mechanisms.
+End-to-end trace of a webhook from the moment GitHub sends it to the point where an agent starts executing. Includes a Mermaid sequence diagram for visual overview and a step-by-step walkthrough with source file references. Also documents the failure paths with their triggers, outcomes, and recovery mechanisms.
 
 ### [Job execution lifecycle](./execution/job-execution.md)
 
-The agent job lifecycle from dispatch to cleanup, covering all 8 phases: receive, clone, load, rules, matrix, steps, report, cleanup. Includes a Mermaid flowchart showing branching for rule evaluation, step failures, cancellation, and Docker mode. Covers concurrency control and the sendDirect vs send buffer bypass distinction.
+The agent job lifecycle from dispatch to cleanup: the agent-level steps that select and set up the sandbox, and the pipeline that runs inside it. Includes a Mermaid flowchart of the lifecycle. Also covers log streaming, status reporting, cancellation, and container execution mode. Covers concurrency control and the sendDirect vs send buffer bypass distinction.
 
 ### [Reconnection and event buffering](./clustering/reconnection.md)
 
@@ -37,7 +37,7 @@ How agents survive orchestrator restarts without losing running jobs. Covers the
 
 ### [Multi-orchestrator architecture](./clustering/multi-orchestrator.md)
 
-Multi-orchestrator clustering architecture. Covers the coordinator/worker model, peer-to-peer communication via direct WebSocket, Raft leader election for orphan recovery, claim-based job rerouting with parallel fan-out and loop prevention, webhook secret management via PostgreSQL LISTEN/NOTIFY, and failure modes. Includes data flow diagrams for the full webhook-to-check-run update path across clustered orchestrators.
+Multi-orchestrator clustering architecture. Covers the coordinator/worker model, peer-to-peer communication via direct WebSocket, Raft leader election for orphan recovery, claim-based job rerouting with parallel fan-out and loop prevention, webhook secret management on the orchestrator, and failure modes. Includes data flow diagrams for the full webhook-to-check-run update path across clustered orchestrators.
 
 ### [Secrets architecture](./security/secrets.md)
 
@@ -45,11 +45,11 @@ Deep-dive into the secrets management subsystem. Covers the AES-256-GCM encrypti
 
 ### [Contexts architecture](contexts.md)
 
-Data model, protection rule pipeline, scope resolution algorithm, and held-run lifecycle for deployment environments. Covers the orchestrator DB schema (environments, variables, overrides, held_runs), the sequential protection gate pipeline (branch -> concurrency -> reviewer -> timer), the longest-path-wins scope resolution algorithm, the 8-layer environment variable merge, the held-run lifecycle, the WS proxy pattern for dashboard CRUD, and lock file v6 schema changes.
+Data model, protection rule pipeline, scope resolution algorithm, and held-run lifecycle for deployment environments. Covers the orchestrator DB schema (contexts, variables, overrides, held_runs) and the sequential protection gate pipeline (branch -> trust -> concurrency -> reviewer -> timer). Describes the longest-path-wins scope resolution algorithm, the environment variable merge order, and the held-run lifecycle. Also covers the WS proxy pattern for dashboard CRUD and the per-job context fields in the lock file.
 
 ### [Test run architecture](./execution/test-runs.md)
 
-End-to-end data flow for remote test runs triggered by `kici run remote`. Covers the upload encryption scheme (X25519 ECDH + AES-256-GCM), overlay application on the agent, observer WebSocket streaming, and how test runs integrate with the existing production pipeline. Includes comparison table of test vs production runs.
+End-to-end data flow for remote test runs triggered by `kici run remote`. Covers the upload encryption scheme (X25519 ECDH + AES-256-GCM), overlay application on the agent, how the CLI polls a run's logs and status, and how test runs integrate with the existing production pipeline. Includes comparison table of test vs production runs.
 
 ### [Data flows](data-flows.md)
 
@@ -61,7 +61,7 @@ Deep-dive on the agent-code isolation model. Covers how KiCI separates customer 
 
 ### [Configuration architecture](configuration.md)
 
-Internal design of the orchestrator's configuration management system. Covers the config resolution chain (YAML file, DB overrides, env vars), DB schema, AES-256-GCM encryption for sensitive fields, hot-reload via SIGHUP, and cluster synchronization via pg_notify.
+Internal design of the orchestrator's configuration management system. Covers the config resolution chain (YAML file, DB overrides, env vars), DB schema, AES-256-GCM encryption for sensitive fields, hot-reload via SIGHUP, and the config version that peers compare in cluster heartbeats.
 
 ### [Stale run detection architecture](./execution/stale-detection.md)
 
@@ -85,7 +85,7 @@ Permission model, custom roles, enforcement, and invitation flow. Covers the in-
 
 ### [CI security architecture](./security/ci-security.md)
 
-Trust model, trust resolution, lock file pinning, security approval queue, and workflow modification detection. Covers the 3-tier trust model for CI/CD pipeline security where every PR-triggered run evaluates the contributor's trust level.
+Trust model, trust resolution, lock file pinning, security approval queue, and workflow modification detection. Covers the trust tiers for CI/CD pipeline security, where every PR-triggered run evaluates the contributor's trust level.
 
 ### [Global workflows](global-workflows.md)
 
@@ -101,7 +101,7 @@ How DynamicJobFn enables workflows to generate jobs at runtime based on external
 
 ### [Needs-aware dispatch scheduler](./execution/needs-scheduler.md)
 
-DB-backed module that gates job dispatch on upstream completion. Covers the `needs` hard dispatch gate for static-to-static, static-to-dynamic-group, and other edge types, replacing the previous concurrent dispatch model.
+DB-backed module that gates job dispatch on upstream completion. Covers the `needs` hard dispatch gate for static-to-static, static-to-dynamic-group, and other edge types.
 
 ### [Webhook pipeline](./webhooks/webhook-pipeline.md)
 

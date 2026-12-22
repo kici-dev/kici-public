@@ -469,6 +469,7 @@ Publish an encrypted secret output from this job. Downstream jobs that list this
 
 ```typescript
 const generateToken = job('generate-token', {
+  runsOn: 'linux',
   steps: [
     step('create', async (ctx) => {
       const token = (await ctx.$`vault write -f auth/token/create`).stdout.trim();
@@ -478,6 +479,7 @@ const generateToken = job('generate-token', {
 });
 
 const deploy = job('deploy', {
+  runsOn: 'linux',
   needs: [generateToken],
   steps: [
     step('deploy', async (ctx) => {
@@ -509,6 +511,7 @@ The token also carries the event context a cloud trust policy needs to tell a fo
 
 ```typescript
 const publish = job('publish', {
+  runsOn: 'linux',
   steps: [
     step('mint', async (ctx) => {
       const minted = await ctx.kici.oidc.token({ audience: 'sigstore' });
@@ -572,8 +575,8 @@ const host = await ctx.kici.inventory.get('box-1'); // HostInventoryEntry | null
 **Headline use — dynamic-job fan-out.** A dynamic-job generator can query the inventory and return one job per matching host, fanning a workflow out across a fleet:
 
 ```typescript
-const migrate = job('migrate', async (ctx) => {
-  const hosts = await ctx.kici.inventory.query({
+const migrate = dynamicJob('migrate', async ({ kici }) => {
+  const hosts = await kici.inventory.query({
     include: [[{ kind: 'exact', value: 'role:db' }]],
   });
   return hosts
@@ -603,6 +606,7 @@ The artifact is **caller-supplied**: give it either a precomputed digest or a pa
 
 ```typescript
 const publish = job('publish', {
+  runsOn: 'linux',
   steps: [
     step('build', async (ctx) => {
       await ctx.$`npm pack`;
@@ -612,7 +616,11 @@ const publish = job('publish', {
       const result = await ctx.attestProvenance({
         subject: { name: 'my-pkg-1.2.3.tgz', path: 'my-pkg-1.2.3.tgz' },
       });
-      ctx.log.info(`Attestation stored at ${result.storageKey}`);
+      ctx.log.info(
+        result.deferred
+          ? `Attestation deferred for ${result.subjectDigest}`
+          : `Attestation stored at ${result.storageKey}`,
+      );
 
       // Or supply a precomputed digest (e.g. a container manifest digest):
       await ctx.attestProvenance({
@@ -629,6 +637,7 @@ const publish = job('publish', {
 - It is signed with an ephemeral key bound to an orchestrator-minted identity token, so it is **offline-verifiable** against the orchestrator's published signing keys — no online lookup needed at verify time.
 - The bundle is persisted to object storage and recorded so the dashboard can show it and `kici verify-attestation` can retrieve it.
 - The returned `{ storageKey, subjectDigest, bundleMediaType }` identifies the stored bundle.
+- When the orchestrator cannot mint the identity token right then, the call returns `{ deferred: true, subjectDigest, statementHash }`. The job stays green, and the orchestrator completes the attestation later.
 - Only available inside a running job step; calling it outside one (a dynamic-job generator, or the workflow module's top level) rejects with a clear error. `kici run --local` runs are supported: the offline local dev plane signs with a dev identity under the clearly-non-production issuer `kici-local`, and those bundles verify against a trust root exported with `kici local trust-root`.
 
 See the [build provenance guide](../provenance.md) for the end-to-end attest →

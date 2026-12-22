@@ -97,7 +97,7 @@ A CI-trust or membership change is therefore eventually consistent on the orches
 - On the orchestrator, it takes effect when the next push lands. That normally follows within the control-plane handshake.
 - While your orchestrator cannot reach the Platform, no push arrives. It keeps deciding approvals against the directory it last received, for as long as the connection stays down.
 
-The cache is deliberately never expired. An expiring directory would refuse every approval during exactly the outage the cache exists to survive. That is the same property as [What if the control plane is unreachable?](#what-if-the-control-plane-is-unreachable) above: your orchestrator keeps working when the control plane does not.
+The cache is deliberately never expired. An expiring directory would refuse every approval during exactly the outage the cache exists to survive. That is the same property as [What if the control plane is unreachable?](#what-if-the-control-plane-is-unreachable) below: your orchestrator keeps working when the control plane does not.
 
 Two ways to see how far behind your orchestrator is:
 
@@ -111,7 +111,7 @@ To cut a person off from every surface at once, revoke their orchestrator token 
 Alice is a release engineer. Her dashboard role grants `contexts:write` but not `secrets:write`.
 
 - **Wrong:** issue Alice an orchestrator `admin` token "so she can use the CLI." The `admin` role on the orchestrator includes every secret write — Alice now has higher authority on the CLI than she does on the dashboard, and the audit trail shows two different identities for the same human.
-- **Right:** if Alice needs CLI access for read-only inspection, issue her an orchestrator `auditor` token. If she needs CLI access for environment writes, ask whether her dashboard role should include `secrets:write` too — the answer is almost always "yes, expand the dashboard role" rather than "issue a more privileged CLI token that bypasses the dashboard role."
+- **Right:** if Alice needs CLI access for read-only inspection, issue her an orchestrator `auditor` token. If she needs CLI access for context writes, ask whether her dashboard role should include `secrets:write` too — the answer is almost always "yes, expand the dashboard role" rather than "issue a more privileged CLI token that bypasses the dashboard role."
 
 ### Reconciling the two layers
 

@@ -104,7 +104,7 @@ Then seed the PAT under the source's own secret scope:
 kici-admin secret set <orgId> "__source__/<sourceId>" pat --prompt
 ```
 
-Finally, configure the forge to deliver webhooks to:
+Set the [signature header](#set-the-signature-header) that the forge uses. Finally, configure the forge to deliver webhooks to:
 
 ```
 https://<platform-host>/webhook/<orgId>/generic/<sourceId>
@@ -115,6 +115,34 @@ organization id — the same value you passed to `--org`, which the source's
 routing key embeds — and `<sourceId>` is the id `source add` printed. The
 orchestrator's own ingest URL has the same shape but takes the source **name**
 in place of the id.
+
+## Set the signature header
+
+The orchestrator reads an HMAC signature from the `x-signature-256` header by
+default. A preset does not change that header, and no forge below sends it, so a
+source without this step rejects every delivery. The CLI has no flag for the
+header. Set it through the admin API:
+
+| Preset            | Method         | `verificationConfig`                                            |
+| ----------------- | -------------- | --------------------------------------------------------------- |
+| `forgejo`/`gitea` | `hmac_sha256`  | `{ "secret": "<secret>", "headerName": "x-gitea-signature" }`   |
+| `gogs`            | `hmac_sha256`  | `{ "secret": "<secret>", "headerName": "x-gogs-signature" }`    |
+| `github-repo`     | `hmac_sha256`  | `{ "secret": "<secret>", "headerName": "x-hub-signature-256" }` |
+| `gitlab-repo`     | `bearer_token` | `{ "token": "<secret token>", "headerName": "x-gitlab-token" }` |
+
+GitLab sends its secret token as plain text in `X-Gitlab-Token`, so its source
+uses the `bearer_token` method.
+
+```bash
+curl -X PATCH https://<orchestrator>/api/v1/admin/generic-sources/<sourceId> \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"verificationMethod":"hmac_sha256","verificationConfig":{"secret":"<secret>","headerName":"x-gitea-signature"}}'
+```
+
+Write `headerName` in lower case. An update replaces the whole
+`verificationConfig`. `kici-admin source update-generic --secret` therefore
+removes the header name, so repeat this call after it.
 
 ## SSH deploy key
 
@@ -163,7 +191,7 @@ For SSH instead of HTTPS:
    ```
 
    The `@` prefix on `--ssh-known-hosts-pem` tells the CLI to read the
-   file contents.
+   file contents. Then [set the signature header](#set-the-signature-header).
 
 5. **Store the private key PEM under the source scope:**
 

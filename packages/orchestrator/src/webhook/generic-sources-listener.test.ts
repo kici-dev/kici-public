@@ -2,7 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GenericSourcesChangeListener } from './generic-sources-listener.js';
+import {
+  GenericSourceChangeAction,
+  GenericSourcesChangeListener,
+} from './generic-sources-listener.js';
+import { genericSourceChangesAppliedTotal } from '../metrics/prometheus.js';
 import { ProviderRegistry } from '../provider-registry.js';
 import type { GenericSourceManager } from './generic-sources.js';
 import type { GenericWebhookSource } from '../db/types.js';
@@ -188,6 +192,48 @@ describe('GenericSourcesChangeListener', () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(providerRegistry.getByRoutingKey(row.routing_key)).toBeUndefined();
     await listener.stop();
+  });
+
+  it('counts each applied change by action, a plain generic row included', async () => {
+    const add = vi.spyOn(genericSourceChangesAppliedTotal, 'add');
+    try {
+      const row = makeRow({ provider_type: 'generic', git_config: null });
+      const rows = new Map<string, GenericWebhookSource | null>([[row.routing_key, row]]);
+      const { listener, client } = makeListener({ rowByRoutingKey: rows });
+      await listener.start();
+
+      client._emit('generic_sources_change', row.routing_key);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(add.mock.calls).toEqual([[1, { action: GenericSourceChangeAction.enum.upsert }]]);
+
+      rows.set(row.routing_key, null);
+      client._emit('generic_sources_change', row.routing_key);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(add.mock.calls).toEqual([
+        [1, { action: GenericSourceChangeAction.enum.upsert }],
+        [1, { action: GenericSourceChangeAction.enum.remove }],
+      ]);
+      await listener.stop();
+    } finally {
+      add.mockRestore();
+    }
+  });
+
+  it('counts nothing when the row lookup fails', async () => {
+    const add = vi.spyOn(genericSourceChangesAppliedTotal, 'add');
+    try {
+      const { listener, client, sourceManager } = makeListener({});
+      (sourceManager.getByRoutingKey as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new Error('db down'),
+      );
+      await listener.start();
+      client._emit('generic_sources_change', 'generic:org-1:src-1');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(add).not.toHaveBeenCalled();
+      await listener.stop();
+    } finally {
+      add.mockRestore();
+    }
   });
 
   it('debounce: duplicate NOTIFYs for the same routing_key coalesce', async () => {
